@@ -1,0 +1,59 @@
+version: 2
+updates:
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "08:00"
+      timezone: "UTC"
+    open-pull-requests-limit: 10
+    groups:
+      quantum-stack:
+        patterns:
+          - "qiskit*"
+          - "pennylane*"
+          - "amazon-braket*"
+          - "openqasm3"
+      security-and-crypto:
+        patterns:
+          - "cryptography"
+          - "liboqs-python"
+          - "python-pkcs11"
+          - "pyzmq"
+      dev-and-docs:
+        dependency-type: "development"
+        patterns:
+          - "pytest*"
+          - "mypy"
+          - "ruff"
+          - "mkdocs*"
+    labels:
+      - "dependencies"
+      - "python"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "08:00"
+      timezone: "UTC"
+    groups:
+      actions:
+        patterns:
+          - "*"
+    labels:
+      - "dependencies"
+      - "ci"
+
+  - package-ecosystem: "docker"
+    directory: "/deploy/docker"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "08:00"
+      timezone: "UTC"
+    labels:
+      - "dependencies"
+      - "docker"

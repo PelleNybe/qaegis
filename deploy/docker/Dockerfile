@@ -1,8 +1,8 @@
 # Multi-stage, multi-architecture (linux/amd64 + linux/arm64) hardened Dockerfile for Q-Aegis
 # Stage 1: Compile liboqs shared library cleanly from official Open Quantum Safe source
-FROM python:3.12-slim-bookworm AS liboqs-builder
+FROM python:3.13-slim-bookworm AS liboqs-builder
 
-ARG LIBOQS_VERSION=0.12.0
+ARG LIBOQS_VERSION=0.16.0
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
@@ -22,7 +22,7 @@ RUN git clone --depth 1 --branch "${LIBOQS_VERSION}" https://github.com/open-qua
     && ninja -C /src/liboqs/build install
 
 # Stage 2: Build Python wheel environment with CPU-only PyTorch
-FROM python:3.12-slim-bookworm AS runtime
+FROM python:3.13-slim-bookworm AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \

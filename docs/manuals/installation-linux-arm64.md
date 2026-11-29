@@ -37,7 +37,7 @@ python3 --version
 Compiling `liboqs` with OpenSSL acceleration ensures native hardware crypto performance on both `x86_64` (AES-NI / AVX2) and `ARM64` (ARMv8 Crypto & SHA-3 Extensions on Cortex-A76 / Raspberry Pi 5):
 
 ```bash
-git clone --depth 1 --branch 0.12.0 https://github.com/open-quantum-safe/liboqs.git /tmp/liboqs
+git clone --depth 1 --branch 0.16.0 https://github.com/open-quantum-safe/liboqs.git /tmp/liboqs
 cmake -S /tmp/liboqs -B /tmp/liboqs/build -GNinja \
   -DBUILD_SHARED_LIBS=ON \
   -DOQS_USE_OPENSSL=ON \
