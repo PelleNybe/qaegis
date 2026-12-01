@@ -1,0 +1,118 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "qaegis.fullname" . }}
+  labels:
+    {{- include "qaegis.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "qaegis.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "qaegis.selectorLabels" . | nindent 8 }}
+    spec:
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: qaegis
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - run
+            - --config
+            - /etc/qaegis/qaegis.yaml
+            {{- if .Values.dashboard.enabled }}
+            - --dashboard
+            - --dashboard-host
+            - 0.0.0.0
+            - --dashboard-port
+            - {{ .Values.dashboard.port | quote }}
+            {{- end }}
+          env:
+            - name: QAEGIS_NODE_ID
+              value: {{ .Values.nodeId | quote }}
+            {{- if .Values.dashboard.authTokenSecretName }}
+            - name: QAEGIS_DASHBOARD__AUTH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.dashboard.authTokenSecretName }}
+                  key: token
+            {{- end }}
+            {{- if .Values.dashboard.viewerTokenSecretName }}
+            - name: QAEGIS_DASHBOARD__VIEWER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.dashboard.viewerTokenSecretName }}
+                  key: token
+            {{- end }}
+          ports:
+            - name: dashboard
+              containerPort: {{ .Values.dashboard.port }}
+              protocol: TCP
+            - name: metrics
+              containerPort: {{ .Values.metrics.port }}
+              protocol: TCP
+          livenessProbe:
+            exec:
+              command: ["qaegis", "doctor"]
+            initialDelaySeconds: 20
+            periodSeconds: 30
+            timeoutSeconds: 10
+          readinessProbe:
+            {{- if .Values.dashboard.enabled }}
+            httpGet:
+              path: /healthz
+              port: dashboard
+              scheme: {{ ternary "HTTPS" "HTTP" .Values.dashboard.tls.enabled }}
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            {{- else }}
+            exec:
+              command: ["qaegis", "doctor"]
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            {{- end }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/qaegis/qaegis.yaml
+              subPath: qaegis.yaml
+              readOnly: true
+            - name: data
+              mountPath: /var/lib/qaegis/data
+            - name: keys
+              mountPath: /var/lib/qaegis/keys
+            {{- if and .Values.dashboard.tls.enabled .Values.dashboard.tls.secretName }}
+            - name: tls
+              mountPath: /etc/qaegis/tls
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "qaegis.fullname" . }}-config
+        - name: data
+          {{- if .Values.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "qaegis.fullname" . }}-data
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: keys
+          {{- if .Values.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "qaegis.fullname" . }}-keys
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        {{- if and .Values.dashboard.tls.enabled .Values.dashboard.tls.secretName }}
+        - name: tls
+          secret:
+            secretName: {{ .Values.dashboard.tls.secretName }}
+        {{- end }}

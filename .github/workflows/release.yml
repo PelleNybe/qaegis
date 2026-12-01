@@ -1,0 +1,70 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Install system build dependencies for liboqs, SoftHSM2 & TPM2 tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build libssl-dev build-essential git softhsm2 tpm2-tools
+
+      - name: Build and install liboqs shared library
+        run: |
+          git clone --depth 1 --branch 0.16.0 https://github.com/open-quantum-safe/liboqs.git /tmp/liboqs
+          cmake -S /tmp/liboqs -B /tmp/liboqs/build -GNinja \
+            -DBUILD_SHARED_LIBS=ON \
+            -DOQS_USE_OPENSSL=ON \
+            -DOQS_BUILD_ONLY_LIB=ON \
+            -DCMAKE_INSTALL_PREFIX=/usr/local
+          sudo ninja -C /tmp/liboqs/build install
+          sudo ldconfig
+
+      - name: Install CPU-only PyTorch and Q-Aegis dev dependencies
+        run: |
+          python -m pip install --no-cache-dir --upgrade pip
+          python -m pip install --no-cache-dir build torch --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple
+          python -m pip install --no-cache-dir -e ".[dev]"
+
+      - name: Quality gates (Ruff, Bandit S-rules, Mypy strict, Pytest >= 92%)
+        run: |
+          ruff check src tests benchmarks
+          ruff check --select S src
+          ruff format --check src tests benchmarks
+          mypy --strict src
+          pytest --cov=qaegis --cov-fail-under=92 -q
+
+      - name: Build wheel, sdist, CycloneDX CBOM, and SHA256SUMS
+        run: |
+          rm -rf dist/
+          python -m build --no-isolation --outdir dist/
+          qaegis cbom --format cyclonedx --output dist/qaegis-cbom.cdx.json
+          (cd dist && sha256sum *.whl *.tar.gz qaegis-cbom.cdx.json > SHA256SUMS.txt)
+          ls -lh dist/
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/*.whl
+            dist/*.tar.gz
+            dist/qaegis-cbom.cdx.json
+            dist/SHA256SUMS.txt

@@ -14,7 +14,7 @@
         <div class="brand-mark">Q</div>
         <div>
           <div class="brand-title">Q-AEGIS</div>
-          <div class="brand-sub" id="sidebarVersion">Mission Control v0.7.0</div>
+          <div class="brand-sub" id="sidebarVersion">Mission Control v1.0.0</div>
         </div>
       </div>
 
@@ -30,6 +30,10 @@
         <button class="nav-btn" data-tab="identity">
           <span class="nav-dot dot-emerald"></span>
           <span>PQC Identity &amp; CBOM</span>
+        </button>
+        <button class="nav-btn" data-tab="fleet">
+          <span class="nav-dot dot-cyan"></span>
+          <span>Fleet Mesh &amp; CRL</span>
         </button>
         <div class="nav-divider">SUBSYSTEMS</div>
         <button class="nav-btn" data-tab="reality">
@@ -126,12 +130,14 @@
               <div class="kpi-label">Host CPU Load</div>
               <div class="kpi-value" id="kpiCpu">0.0%</div>
               <div class="meter"><div class="meter-fill" id="meterCpu" style="width:0%"></div></div>
+              <svg class="sparkline" id="sparkCpu" viewBox="0 0 180 34" preserveAspectRatio="none"></svg>
               <div class="kpi-sub" id="kpiCpuSub">-- cores</div>
             </div>
             <div class="kpi-card">
               <div class="kpi-label">System &amp; Process Memory</div>
               <div class="kpi-value" id="kpiRam">0.0%</div>
               <div class="meter"><div class="meter-fill meter-cyan" id="meterRam" style="width:0%"></div></div>
+              <svg class="sparkline" id="sparkRam" viewBox="0 0 180 34" preserveAspectRatio="none"></svg>
               <div class="kpi-sub" id="kpiRamSub">RSS -- MB</div>
             </div>
             <div class="kpi-card">
@@ -412,8 +418,12 @@
                   </div>
                 </div>
                 <div class="form-row">
+                  <label>Upload Binary File (optional, up to 1.5 MiB) or Enter UTF-8 Payload Below</label>
+                  <input type="file" id="artifactFileInput" class="input" />
+                </div>
+                <div class="form-row">
                   <label>Artifact Content (UTF-8 payload, manifest, SBOM, or config)</label>
-                  <textarea id="artifactContentInput" class="code-textarea" rows="3">{"model":"angle_encoder_v1","sha_manifest":"release-0.7.0"}</textarea>
+                  <textarea id="artifactContentInput" class="code-textarea" rows="3">{"model":"angle_encoder_v1","sha_manifest":"release-1.0.0"}</textarea>
                 </div>
                 <div class="inline-controls">
                   <button type="submit" class="btn btn-primary">Sign Detached Bundle</button>
@@ -820,6 +830,30 @@
               <button class="btn btn-sm btn-outline" id="loadMetricsBtn">Refresh /metrics</button>
             </div>
             <pre class="code-block" id="prometheusOutput">Click "Refresh /metrics" to inspect live Prometheus counters, gauges, and histograms.</pre>
+          </div>
+        </section>
+
+        <!-- TAB 9: FLEET MESH & REVOCATION LIST (CRL) -->
+        <section class="tab-panel" id="tab-fleet">
+          <div class="section-header">
+            <div>
+              <h1>Fleet Mesh, Gossip Convergence &amp; Signed CRL</h1>
+              <p>Monitor remote Merkle gossip peers, split-view equivocation status, and cryptographically revoked PQC keys.</p>
+            </div>
+            <div style="display:flex;gap:0.5rem;align-items:center;">
+              <a class="btn btn-outline" href="/openapi.json" target="_blank" rel="noopener noreferrer">OpenAPI 3.1 Spec</a>
+              <button class="btn btn-primary" id="refreshFleetBtn">Refresh Fleet State</button>
+            </div>
+          </div>
+          <div class="two-col">
+            <div class="card">
+              <div class="card-header"><h2>Witnessed Gossip Peers</h2></div>
+              <div id="fleetPeersBox" class="matrix-list"></div>
+            </div>
+            <div class="card">
+              <div class="card-header"><h2>Signed Key Revocation List (CRL)</h2></div>
+              <div id="fleetCrlBox" class="matrix-list"></div>
+            </div>
           </div>
         </section>
       </main>

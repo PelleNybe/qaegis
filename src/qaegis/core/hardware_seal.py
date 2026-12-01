@@ -288,10 +288,12 @@ class TPM2Sealer:
         device_path: Path = Path("/dev/tpmrm0"),
         pcr_spec: str = "sha256:0,7",
         key_label: str = "qaegis-tpm2-kek",
+        tcti: str | None = None,
     ) -> None:
         self._device_path = device_path
         self._pcr_spec = pcr_spec
         self._key_label = key_label
+        self._tcti = tcti
 
     @property
     def backend_name(self) -> str:
@@ -305,12 +307,18 @@ class TPM2Sealer:
     def pcr_spec(self) -> str:
         return self._pcr_spec
 
+    @property
+    def tcti(self) -> str:
+        return self._tcti or f"device:{self._device_path}"
+
     def tools_installed(self) -> bool:
         """Return True if all required `tpm2-tools` CLI binaries are installed."""
         return all(shutil.which(binary) is not None for binary in self.REQUIRED_BINARIES)
 
     def is_available(self) -> bool:
-        """Return True if `/dev/tpmrm0` (or configured TPM device) and `tpm2-tools` exist."""
+        """Return True if TPM device (or explicit swtpm TCTI) and `tpm2-tools` exist."""
+        if self._tcti is not None:
+            return self.tools_installed()
         return self._device_path.exists() and self.tools_installed()
 
     def build_seal_commands(
@@ -319,7 +327,7 @@ class TPM2Sealer:
         secret_in: Path,
     ) -> list[list[str]]:
         """Construct the exact `tpm2-tools` command pipeline for PCR-bound DEK sealing."""
-        tcti = f"device:{self._device_path}"
+        tcti = self.tcti
         primary_ctx = work_dir / "primary.ctx"
         policy_digest = work_dir / "pcr.policy"
         pub_out = work_dir / "sealed.pub"
@@ -374,7 +382,7 @@ class TPM2Sealer:
         secret_out: Path,
     ) -> list[list[str]]:
         """Construct the exact `tpm2-tools` command pipeline for PCR-bound DEK unsealing."""
-        tcti = f"device:{self._device_path}"
+        tcti = self.tcti
         primary_ctx = work_dir / "primary.ctx"
         loaded_ctx = work_dir / "sealed.ctx"
         return [

@@ -827,6 +827,13 @@ code, pre, .mono {
   color: #fef08a;
 }
 
+.sparkline {
+  width: 100%;
+  height: 32px;
+  margin-top: 0.4rem;
+  display: block;
+}
+
 @media (max-width: 1200px) {
   .kpi-grid, .subsystems-grid, .two-col, .three-col, .config-sections-grid {
     grid-template-columns: 1fr;

@@ -107,11 +107,14 @@ _REDACTED_PLACEHOLDER = "***REDACTED***"
 
 
 def _sanitize_config_dict(raw: dict[str, Any]) -> dict[str, Any]:
-    """Convert Path values to strings and redact auth_token when returning or auditing."""
+    """Convert Path values to strings and redact auth/viewer tokens when returning or auditing."""
     cleaned: dict[str, Any] = orjson.loads(orjson.dumps(raw, default=str))
     dash = cleaned.get("dashboard")
-    if isinstance(dash, dict) and dash.get("auth_token"):
-        dash["auth_token"] = _REDACTED_PLACEHOLDER
+    if isinstance(dash, dict):
+        if dash.get("auth_token"):
+            dash["auth_token"] = _REDACTED_PLACEHOLDER
+        if dash.get("viewer_token"):
+            dash["viewer_token"] = _REDACTED_PLACEHOLDER
     return cleaned
 
 
@@ -548,13 +551,13 @@ class DashboardKernelRuntime:
                 orjson.dumps(self._config.model_dump(mode="json"), default=str)
             )
             merged = dict(patch) if replace_full else _deep_merge(current_raw, patch)
-            # Preserve existing auth_token if UI sent back the redacted placeholder
+            # Preserve existing tokens if UI sent back the redacted placeholder
             dash_section = merged.get("dashboard")
-            if (
-                isinstance(dash_section, dict)
-                and dash_section.get("auth_token") == _REDACTED_PLACEHOLDER
-            ):
-                dash_section["auth_token"] = self._config.dashboard.auth_token
+            if isinstance(dash_section, dict):
+                if dash_section.get("auth_token") == _REDACTED_PLACEHOLDER:
+                    dash_section["auth_token"] = self._config.dashboard.auth_token
+                if dash_section.get("viewer_token") == _REDACTED_PLACEHOLDER:
+                    dash_section["viewer_token"] = self._config.dashboard.viewer_token
 
             validated = QAegisConfig.model_validate(merged)
             await self._apply_live_config(validated)
@@ -1264,3 +1267,50 @@ class DashboardKernelRuntime:
 
     def render_prometheus_metrics(self) -> str:
         return self._metrics.render_prometheus_text().decode("utf-8", errors="replace")
+
+    async def get_fleet_summary(self) -> dict[str, Any]:
+        """Aggregate multi-node Merkle gossip peers, equivocation alerts, and CRL revocations."""
+        gossip_state = await self.get_gossip_state()
+        crl = self._identity_mgr.load_crl()
+        revoked_rows = await self._storage.list_revoked_keys()
+        return {
+            "local_node_id": self._config.node_id,
+            "gossip": gossip_state,
+            "crl": crl.model_dump(mode="json") if crl is not None else None,
+            "revoked_keys_db": revoked_rows,
+            "peer_count": len(gossip_state["latest_roots"]),
+            "equivocation_count": len(gossip_state["equivocation_alerts"]),
+        }
+
+    async def revoke_identity_key(
+        self,
+        key_id: str,
+        reason: str = "compromised",
+    ) -> dict[str, Any]:
+        """Revoke a key ID, persist signed CRL, and record in SQLite WAL."""
+        allowed = ("compromised", "superseded", "retired", "cessation_of_operation")
+        if reason not in allowed:
+            raise ValueError(f"Unsupported revocation reason '{reason}'")
+        crl = await asyncio.to_thread(
+            self._identity_mgr.revoke_key,
+            key_id,
+            reason,  # type: ignore[arg-type]
+            self._metrics,
+        )
+        self._identity = self._identity_mgr.load_or_create()
+        for entry in crl.entries:
+            await self._storage.record_revoked_key(
+                key_id=entry.key_id,
+                node_id=entry.node_id,
+                primary_sig_fingerprint=entry.primary_sig_fingerprint,
+                fallback_sig_fingerprint=entry.fallback_sig_fingerprint,
+                revoked_at_utc=entry.revoked_at_utc.isoformat(),
+                reason=entry.reason,
+                revoked_by_key_id=entry.revoked_by_key_id,
+            )
+        await self._storage.append_audit_event(
+            event_type="identity.revoked",
+            actor="dashboard",
+            payload={"revoked_key_id": key_id, "reason": reason},
+        )
+        return crl.model_dump(mode="json")

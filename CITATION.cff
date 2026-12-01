@@ -11,8 +11,8 @@ authors:
 repository-code: "https://github.com/PelleNybe/qaegis"
 url: "https://github.com/PelleNybe/qaegis"
 license: Apache-2.0
-version: "0.7.0"
-date-released: "2026-11-26"
+version: "1.0.0"
+date-released: "2026-12-01"
 keywords:
   - post-quantum cryptography
   - quantum computing

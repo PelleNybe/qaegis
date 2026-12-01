@@ -25,10 +25,10 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      - name: Install system build dependencies for liboqs & SoftHSM2
+      - name: Install system build dependencies for liboqs, SoftHSM2 & TPM2 tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake ninja-build libssl-dev build-essential git softhsm2
+          sudo apt-get install -y --no-install-recommends cmake ninja-build libssl-dev build-essential git softhsm2 tpm2-tools
 
       - name: Build and install liboqs shared library
         run: |
@@ -58,8 +58,8 @@ jobs:
       - name: Mypy strict static type check
         run: mypy --strict src
 
-      - name: Pytest suite with >=90% coverage gate
-        run: pytest --cov=qaegis --cov-fail-under=90 --cov-report=term-missing --cov-report=xml
+      - name: Pytest suite with >=92% coverage gate
+        run: pytest --cov=qaegis --cov-fail-under=92 --cov-report=term-missing --cov-report=xml
 
       - name: Verify sdist and wheel package build
         run: python -m build --no-isolation --outdir dist/ && ls -lh dist/

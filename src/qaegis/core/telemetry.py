@@ -137,6 +137,12 @@ class QAegisMetrics:
             labelnames=("node_id",),
             registry=self.registry,
         )
+        self.identity_keys_revoked = Counter(
+            "qaegis_identity_keys_revoked_total",
+            "Total PQC identity keys cryptographically revoked via signed CRL",
+            labelnames=("node_id", "reason"),
+            registry=self.registry,
+        )
         self.lifecycle_mode = Gauge(
             "qaegis_lifecycle_mode",
             "Current operating mode (0=DAY, 1=NIGHT, 2=TRANSITIONING, -1=SHUTDOWN)",

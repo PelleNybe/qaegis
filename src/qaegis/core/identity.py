@@ -10,7 +10,7 @@ import tempfile
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import oqs
 import orjson
@@ -170,6 +170,7 @@ class PublicIdentityBundle(BaseModel):
     key_version: int = Field(default=1, ge=1)
     created_at_utc: datetime
     retired_at_utc: datetime | None = None
+    expires_at_utc: datetime | None = None
     primary_sig_alg: str
     primary_sig_public_b64: str
     primary_sig_fingerprint: str
@@ -202,6 +203,85 @@ class TrustKeyring(BaseModel):
             if bundle.key_version == key_version:
                 return bundle
         return None
+
+
+RevocationReason = Literal["compromised", "superseded", "retired", "cessation_of_operation"]
+
+
+class RevokedKeyRecord(BaseModel):
+    """Individual cryptographically revoked key entry inside a SignedRevocationList."""
+
+    key_id: str
+    node_id: str
+    primary_sig_fingerprint: str
+    fallback_sig_fingerprint: str = ""
+    revoked_at_utc: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    reason: RevocationReason = "compromised"
+    revoked_by_key_id: str
+
+
+class SignedRevocationList(BaseModel):
+    """ML-DSA-65 / SLH-DSA signed Certificate Revocation List (CRL) for fleet key invalidation."""
+
+    issuer_node_id: str
+    issuer_key_id: str
+    issued_at_utc: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    entries: list[RevokedKeyRecord] = Field(default_factory=list)
+    sig_alg: str
+    issuer_pub_b64: str
+    signature_b64: str = ""
+
+    def signing_transcript(self) -> bytes:
+        """Canonical CRL payload authenticated by the issuer's active PQC signature key."""
+        doc = {
+            "entries": [e.model_dump(mode="json") for e in self.entries],
+            "issued_at_utc": self.issued_at_utc.isoformat(),
+            "issuer_key_id": self.issuer_key_id,
+            "issuer_node_id": self.issuer_node_id,
+            "issuer_pub_b64": self.issuer_pub_b64,
+            "sig_alg": self.sig_alg,
+        }
+        return orjson.dumps(doc, option=orjson.OPT_SORT_KEYS)
+
+    def verify(self, keyring: TrustKeyring | None = None) -> bool:
+        """Cryptographically verify the CRL PQC signature and optional issuer keyring binding."""
+        try:
+            pub = base64.b64decode(self.issuer_pub_b64)
+            sig = base64.b64decode(self.signature_b64)
+        except Exception:
+            return False
+        if keyring is not None:
+            kr_entry = keyring.get_by_key_id(self.issuer_key_id)
+            if kr_entry is None:
+                return False
+            fp = compute_key_fingerprint(pub)
+            allowed = (kr_entry.primary_sig_fingerprint, kr_entry.fallback_sig_fingerprint)
+            if not any(constant_time_equal(fp.encode("ascii"), a.encode("ascii")) for a in allowed):
+                return False
+        try:
+            return DeviceIdentity.verify(self.signing_transcript(), sig, pub, self.sig_alg)
+        except Exception:
+            return False
+
+    def is_revoked(
+        self,
+        *,
+        key_id: str | None = None,
+        fingerprint: str | None = None,
+    ) -> bool:
+        """Return True if either `key_id` or `fingerprint` is listed as revoked."""
+        for entry in self.entries:
+            if key_id is not None and constant_time_equal(
+                entry.key_id.encode("utf-8"), key_id.encode("utf-8")
+            ):
+                return True
+            if fingerprint is not None:
+                for rev_fp in (entry.primary_sig_fingerprint, entry.fallback_sig_fingerprint):
+                    if rev_fp and constant_time_equal(
+                        rev_fp.encode("ascii"), fingerprint.encode("ascii")
+                    ):
+                        return True
+        return False
 
 
 class DeviceIdentity:
@@ -506,6 +586,82 @@ class IdentityManager:
             option=orjson.OPT_INDENT_2 | orjson.OPT_SORT_KEYS,
         )
         _atomic_write_secret(self.keyring_path, payload)
+
+    @property
+    def crl_path(self) -> Path:
+        return self._keys_dir / "revocations.crl.json"
+
+    def load_crl(self) -> SignedRevocationList | None:
+        """Load the persisted signed revocation list if present."""
+        if not self.crl_path.is_file():
+            return None
+        return SignedRevocationList.model_validate(orjson.loads(self.crl_path.read_bytes()))
+
+    def save_crl(self, crl: SignedRevocationList) -> None:
+        """Atomically persist the signed revocation list with 0o644 permissions."""
+        payload = orjson.dumps(
+            crl.model_dump(mode="json"),
+            option=orjson.OPT_INDENT_2 | orjson.OPT_SORT_KEYS,
+        )
+        _atomic_write_file(self.crl_path, payload, mode=0o644)
+
+    def revoke_key(
+        self,
+        key_id: str,
+        reason: RevocationReason = "compromised",
+        metrics: QAegisMetrics | None = None,
+        auto_rotate_if_active: bool = True,
+    ) -> SignedRevocationList:
+        """Cryptographically revoke `key_id` and re-sign the node's CRL with the active PQC key."""
+        keyring = self.load_keyring()
+        target = keyring.get_by_key_id(key_id)
+        if target is None:
+            raise KeyError(f"Key ID '{key_id}' not found in node keyring")
+
+        if key_id == keyring.current_key_id and auto_rotate_if_active:
+            active_id, keyring = self.rotate_keys(metrics=metrics)
+        else:
+            active_id = self.load_or_create()
+
+        existing = self.load_crl()
+        entries = list(existing.entries) if existing is not None else []
+        if not any(e.key_id == key_id for e in entries):
+            entries.append(
+                RevokedKeyRecord(
+                    key_id=target.key_id,
+                    node_id=target.node_id,
+                    primary_sig_fingerprint=target.primary_sig_fingerprint,
+                    fallback_sig_fingerprint=target.fallback_sig_fingerprint,
+                    reason=reason,
+                    revoked_by_key_id=active_id.key_id,
+                )
+            )
+
+        unsigned = SignedRevocationList(
+            issuer_node_id=active_id.node_id,
+            issuer_key_id=active_id.key_id,
+            entries=entries,
+            sig_alg=active_id.primary_sig_alg,
+            issuer_pub_b64=base64.b64encode(active_id.primary_sig_public).decode("ascii"),
+        )
+        sig_alg, sig_bytes = active_id.sign(unsigned.signing_transcript(), use_fallback=False)
+        signed_crl = unsigned.model_copy(
+            update={
+                "sig_alg": sig_alg,
+                "signature_b64": base64.b64encode(sig_bytes).decode("ascii"),
+            }
+        )
+        self.save_crl(signed_crl)
+        if metrics is not None:
+            metrics.identity_keys_revoked.labels(node_id=self._node_id, reason=reason).inc()
+        logger.warning(
+            "device_key_revoked",
+            node_id=self._node_id,
+            revoked_key_id=key_id,
+            reason=reason,
+            issuer_key_id=active_id.key_id,
+        )
+        return signed_crl
 
     def _register_in_keyring(
         self,

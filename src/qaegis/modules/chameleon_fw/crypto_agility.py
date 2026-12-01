@@ -22,7 +22,9 @@ from qaegis.core.config import ChameleonConfig
 from qaegis.core.identity import (
     DeviceIdentity,
     PublicIdentityBundle,
+    SignedRevocationList,
     TrustKeyring,
+    compute_key_fingerprint,
     constant_time_equal,
     resolve_oqs_kem_algorithm,
 )
@@ -247,6 +249,7 @@ class CryptoAgilityEngine:
         expected_sender_keyring: TrustKeyring | None = None,
         verify_recipient: bool = True,
         allow_replay: bool = False,
+        revocation_list: SignedRevocationList | None = None,
     ) -> bytes:
         """Verify (if signed) and decrypt an `EncryptedEnvelope` using this node's identity."""
         start = time.perf_counter()
@@ -264,11 +267,20 @@ class CryptoAgilityEngine:
                 f"not local node '{self._identity.node_id}'"
             )
 
+        if revocation_list is not None and revocation_list.is_revoked(
+            key_id=envelope.sender_key_id
+        ):
+            raise ValueError(f"Sender key '{envelope.sender_key_id}' has been revoked")
+
         if envelope.tier == ThreatTier.QUANTUM_CRITICAL:
             if not (envelope.sig_alg and envelope.signature_b64 and envelope.sender_sig_pub_b64):
                 raise ValueError("QUANTUM_CRITICAL envelope is missing mandatory PQC signature")
             sig_bytes = base64.b64decode(envelope.signature_b64)
             sig_pub = base64.b64decode(envelope.sender_sig_pub_b64)
+            if revocation_list is not None and revocation_list.is_revoked(
+                fingerprint=compute_key_fingerprint(sig_pub)
+            ):
+                raise ValueError("Envelope signer public key fingerprint has been revoked")
             sender_bundle = expected_sender
             if sender_bundle is None and expected_sender_keyring is not None:
                 sender_bundle = expected_sender_keyring.get_by_key_id(envelope.sender_key_id)

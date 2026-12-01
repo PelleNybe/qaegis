@@ -128,8 +128,31 @@ class QuantumDreamerService:
 
         for record, qubo in batch:
             try:
+                # Parameter transfer cache lookup keyed by structural graph family
+                n_vars = qubo.num_variables
+                nnz = sum(
+                    1
+                    for i in range(n_vars)
+                    for j in range(i + 1, n_vars)
+                    if abs(qubo.matrix[i][j] + qubo.matrix[j][i]) > 1e-12
+                )
+                avg_deg_bucket = round((2.0 * nnz) / max(n_vars, 1))
+                param_sig = (
+                    f"{qubo.problem_type}:n{n_vars}:d{avg_deg_bucket}:p{self._config.qaoa_reps}"
+                )
+                cached = await self._storage.load_qaoa_params(param_sig)
+                init_params = (cached[0], cached[1]) if cached is not None else None
+
                 # Offload CPU-bound Qiskit QAOA optimization to a worker thread
-                sol = await asyncio.to_thread(self._solver.solve, qubo)
+                sol = await asyncio.to_thread(self._solver.solve, qubo, init_params)
+                if not sol.decomposed and sol.optimal_gammas and sol.optimal_betas:
+                    await self._storage.save_qaoa_params(
+                        graph_signature=param_sig,
+                        reps=self._config.qaoa_reps,
+                        gammas=sol.optimal_gammas,
+                        betas=sol.optimal_betas,
+                        approx_ratio=sol.approximation_ratio or 0.0,
+                    )
                 await self._queue.mark_solved(qubo.problem_id, sol.model_dump(mode="json"))
                 self._metrics.dreamer_qaoa_solves.labels(
                     backend=sol.backend_name,

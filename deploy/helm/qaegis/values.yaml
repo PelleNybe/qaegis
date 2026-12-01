@@ -1,0 +1,81 @@
+replicaCount: 1
+
+image:
+  repository: ghcr.io/pellenybe/qaegis
+  tag: "1.0.0"
+  pullPolicy: IfNotPresent
+
+nodeId: "qaegis-k8s-01"
+
+dashboard:
+  enabled: true
+  port: 8080
+  authTokenSecretName: ""
+  viewerTokenSecretName: ""
+  tls:
+    enabled: false
+    secretName: ""
+
+metrics:
+  port: 9108
+  serviceMonitor:
+    enabled: false
+    interval: 15s
+    scrapeTimeout: 10s
+    labels: {}
+
+service:
+  type: ClusterIP
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: qaegis.local
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+persistence:
+  enabled: true
+  storageClass: ""
+  accessMode: ReadWriteOnce
+  dataSize: 2Gi
+  keysSize: 256Mi
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    cpu: 2000m
+    memory: 2Gi
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: false
+  capabilities:
+    drop:
+      - ALL
+
+configYaml: |
+  node_id: qaegis-k8s-01
+  telemetry:
+    enabled: true
+    prometheus_host: 0.0.0.0
+    prometheus_port: 9108
+  quantum_dreamer:
+    cvar_alpha: 0.25
+    warm_start: true
+    max_direct_qubits: 14
+    subproblem_size: 10

@@ -150,11 +150,19 @@ def test_pqc_identity_lifecycle_and_permissions(qaegis_config: QAegisConfig) -> 
     cbom = mgr.generate_cbom(rotated)
     assert len(cbom.algorithms) == 6
     assert any(a["standard"] == "NIST FIPS 203" for a in cbom.algorithms)
+    # Zeroizing an identity prevents subsequent signing or KEM decapsulation
+    rotated.zeroize_secrets()
+    with pytest.raises(RuntimeError):
+        rotated.sign(b"should-fail", use_fallback=False)
+    with pytest.raises(RuntimeError):
+        rotated.sign(b"should-fail", use_fallback=True)
+    with pytest.raises(RuntimeError):
+        rotated.decap_kem(b"\x00" * 32)
 
 
 @pytest.mark.unit
 async def test_storage_wal_audit_chain_and_dream_queue(storage: StorageEngine) -> None:
-    assert await storage.get_schema_version() == 2
+    assert await storage.get_schema_version() == 4
     r1 = await storage.append_audit_event("boot", "core", {"version": "0.1.0"})
     r2 = await storage.append_audit_event("stamp", "reality_stamp", {"id": "s-1"})
     assert r2.prev_hash == r1.entry_hash
@@ -176,6 +184,39 @@ async def test_storage_wal_audit_chain_and_dream_queue(storage: StorageEngine) -
     assert active is not None
     assert active.version == snap2.version
     assert active.version > snap1.version
+
+    # Migration v3 (revoked_keys) and v4 (qaoa_param_cache) persistence
+    await storage.record_revoked_key(
+        key_id="kid-v1-deadbeef",
+        node_id="node-01",
+        primary_sig_fingerprint="fp-primary-01",
+        fallback_sig_fingerprint="fp-fallback-01",
+        revoked_at_utc="2026-12-01T00:00:00Z",
+        reason="compromised",
+        revoked_by_key_id="kid-v2-cafebabe",
+    )
+    revoked = await storage.list_revoked_keys()
+    assert len(revoked) == 1
+    assert revoked[0]["key_id"] == "kid-v1-deadbeef"
+
+    await storage.save_qaoa_params(
+        graph_signature="maxcut_routing:n4:d2:p1",
+        reps=1,
+        gammas=[0.42],
+        betas=[0.77],
+        approx_ratio=0.95,
+    )
+    # Worse ratio does not overwrite better cached ratio
+    await storage.save_qaoa_params(
+        graph_signature="maxcut_routing:n4:d2:p1",
+        reps=1,
+        gammas=[0.1],
+        betas=[0.1],
+        approx_ratio=0.50,
+    )
+    cached = await storage.load_qaoa_params("maxcut_routing:n4:d2:p1")
+    assert cached == ([0.42], [0.77], 0.95)
+    assert await storage.load_qaoa_params("missing-key") is None
 
 
 @pytest.mark.unit

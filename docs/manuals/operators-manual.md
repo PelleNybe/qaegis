@@ -1,6 +1,6 @@
 # Operator's Manual
 
-This manual guides site reliability engineers, DevSecOps teams, and field operators through deploying, securing, monitoring, and operating **Q-Aegis `v0.7.0`** in production.
+This manual guides site reliability engineers, DevSecOps teams, and field operators through deploying, securing, monitoring, and operating **Q-Aegis `v1.0.0`** in production.
 
 ---
 

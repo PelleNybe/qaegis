@@ -5,15 +5,23 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hmac
+import ipaddress
 import os
+import ssl
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import h11
 import orjson
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 from pydantic import ValidationError
 
+from qaegis import __version__
 from qaegis.core.telemetry import get_logger
 from qaegis.dashboard.runtime import DashboardKernelRuntime
 
@@ -37,8 +45,116 @@ _PUBLIC_PATHS: frozenset[str] = frozenset(
         "/assets/app.js",
         "/healthz",
         "/api/auth-status",
+        "/openapi.json",
     }
 )
+
+
+def generate_self_signed_tls_cert(
+    cert_path: Path,
+    key_path: Path,
+    common_name: str = "localhost",
+    validity_days: int = 365,
+) -> tuple[Path, Path]:
+    """Generate a local ECDSA P-256 self-signed X.509 certificate for Dashboard HTTPS."""
+    key = ec.generate_private_key(ec.SECP256R1())
+    subject = issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, common_name)])
+    now = datetime.now(UTC)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(issuer)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(minutes=5))
+        .not_valid_after(now + timedelta(days=validity_days))
+        .add_extension(
+            x509.SubjectAlternativeName(
+                [
+                    x509.DNSName("localhost"),
+                    x509.IPAddress(ipaddress.IPv4Address("127.0.0.1")),
+                ]
+            ),
+            critical=False,
+        )
+        .sign(key, hashes.SHA256())
+    )
+    cert_path.parent.mkdir(parents=True, exist_ok=True)
+    key_path.parent.mkdir(parents=True, exist_ok=True)
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    key_path.write_bytes(
+        key.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=serialization.NoEncryption(),
+        )
+    )
+    os.chmod(key_path, 0o600)
+    return cert_path, key_path
+
+
+def build_openapi_spec() -> dict[str, Any]:
+    """Return an OpenAPI 3.1.0 specification covering all Q-Aegis Mission-Control REST routes."""
+    return {
+        "openapi": "3.1.0",
+        "info": {
+            "title": "Q-Aegis Mission-Control API",
+            "version": __version__,
+            "description": (
+                "Live REST & Server-Sent Events (SSE) API for overseeing and configuring "
+                "all five Q-Aegis post-quantum, Edge-AI, and quantum optimization subsystems."
+            ),
+            "license": {"name": "Apache-2.0"},
+        },
+        "paths": {
+            "/healthz": {"get": {"summary": "Liveness probe"}},
+            "/api/overview": {
+                "get": {"summary": "Real-time host, microkernel & subsystem telemetry"}
+            },
+            "/api/doctor": {"get": {"summary": "PQC, SQLite WAL, HSM/TPM2 & QPU diagnostics"}},
+            "/api/events/recent": {"get": {"summary": "Buffered EventBus envelopes"}},
+            "/api/events/stream": {
+                "get": {"summary": "Live Server-Sent Events (SSE) telemetry stream"}
+            },
+            "/api/config": {
+                "get": {"summary": "Active QAegisConfig, YAML, and JSON Schema"},
+                "put": {"summary": "Validate, hot-apply, and optionally persist config patch"},
+            },
+            "/api/config/yaml": {"post": {"summary": "Validate and hot-apply full YAML config"}},
+            "/api/config/reset": {"post": {"summary": "Reset subsystem settings to defaults"}},
+            "/api/lifecycle/mode": {"post": {"summary": "Switch DAY / NIGHT operating mode"}},
+            "/api/identity": {
+                "get": {"summary": "Active PQC identity and historical TrustKeyring"}
+            },
+            "/api/identity/rotate": {"post": {"summary": "Zero-downtime PQC key rotation"}},
+            "/api/identity/revoke": {"post": {"summary": "Revoke key ID and publish signed CRL"}},
+            "/api/identity/cbom": {"get": {"summary": "Export native or CycloneDX 1.6 CBOM"}},
+            "/api/fleet": {"get": {"summary": "Multi-node Merkle gossip peers & CRL status"}},
+            "/api/reality/state": {"get": {"summary": "Merkle root, tree size, and recent stamps"}},
+            "/api/reality/stamp": {"post": {"summary": "Harvest QRNG & sign RealityStamp"}},
+            "/api/reality/verify": {
+                "post": {"summary": "Verify RealityStamp & leaf-bound Merkle proof"}
+            },
+            "/api/reality/sign-artifact": {
+                "post": {"summary": "Sign detached PQC artifact bundle"}
+            },
+            "/api/reality/verify-artifact": {
+                "post": {"summary": "Verify detached PQC artifact bundle"}
+            },
+            "/api/chameleon/protect": {
+                "post": {"summary": "Assess HNDL risk & hybrid-encrypt payload"}
+            },
+            "/api/compiler/compile": {"post": {"summary": "Compile sensor vector to OpenQASM 3.0"}},
+            "/api/compiler/train": {"post": {"summary": "Train & hot-activate ONNX autoencoder"}},
+            "/api/dreamer/state": {"get": {"summary": "Dream queue, policies & backend registry"}},
+            "/api/dreamer/enqueue": {"post": {"summary": "Enqueue QUBO problem for Night Mode"}},
+            "/api/dreamer/run-night": {"post": {"summary": "Execute Night-Mode QAOA + ZNE/TREX"}},
+            "/api/dreamer/federated": {"post": {"summary": "Run Federated Fleet QAOA cycle"}},
+            "/api/entropy/harvest": {"post": {"summary": "Harvest entangled quantum entropy pool"}},
+            "/api/audit": {"get": {"summary": "Verify & list SHA-256 hash-chained audit ledger"}},
+            "/api/metrics/raw": {"get": {"summary": "Prometheus exposition format metrics"}},
+        },
+    }
 
 
 def _json_bytes(payload: Any) -> bytes:
@@ -54,11 +170,33 @@ class DashboardServer:
         host: str | None = None,
         port: int | None = None,
         auth_token: str | None = None,
+        viewer_token: str | None = None,
+        tls_cert_path: Path | str | None = None,
+        tls_key_path: Path | str | None = None,
     ) -> None:
         self._runtime = runtime
         self._host = host if host is not None else runtime.config.dashboard.host
         self._port = port if port is not None else runtime.config.dashboard.port
         self._explicit_token = auth_token
+        self._explicit_viewer_token = viewer_token
+        self._tls_cert_path = (
+            Path(tls_cert_path)
+            if tls_cert_path is not None
+            else (
+                Path(runtime.config.dashboard.tls_cert_path)
+                if runtime.config.dashboard.tls_cert_path
+                else None
+            )
+        )
+        self._tls_key_path = (
+            Path(tls_key_path)
+            if tls_key_path is not None
+            else (
+                Path(runtime.config.dashboard.tls_key_path)
+                if runtime.config.dashboard.tls_key_path
+                else None
+            )
+        )
         self._server: asyncio.AbstractServer | None = None
         self._bound_host: str = self._host
         self._bound_port: int = self._port
@@ -74,9 +212,14 @@ class DashboardServer:
         return (self._bound_host, self._bound_port)
 
     @property
+    def tls_enabled(self) -> bool:
+        return self._tls_cert_path is not None and self._tls_key_path is not None
+
+    @property
     def url(self) -> str:
         display_host = "127.0.0.1" if self._bound_host == "0.0.0.0" else self._bound_host  # noqa: S104
-        return f"http://{display_host}:{self._bound_port}"
+        scheme = "https" if self.tls_enabled else "http"
+        return f"{scheme}://{display_host}:{self._bound_port}"
 
     def _effective_token(self) -> str | None:
         tok = (
@@ -86,16 +229,35 @@ class DashboardServer:
         )
         return tok if tok else None
 
+    def _effective_viewer_token(self) -> str | None:
+        tok = (
+            self._explicit_viewer_token
+            or os.environ.get("QAEGIS_DASHBOARD_VIEWER_TOKEN")
+            or self._runtime.config.dashboard.viewer_token
+        )
+        return tok if tok else None
+
     async def start(self) -> tuple[str, int]:
-        """Start the underlying runtime (if not started) and bind the async HTTP server."""
+        """Start the underlying runtime (if not started) and bind the async HTTP/HTTPS server."""
         if self._server is not None:
             return self.bound_address
         self._shutdown_event.clear()
         await self._runtime.start()
+
+        ssl_ctx: ssl.SSLContext | None = None
+        if self._tls_cert_path is not None and self._tls_key_path is not None:
+            ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ssl_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+            ssl_ctx.load_cert_chain(
+                certfile=str(self._tls_cert_path),
+                keyfile=str(self._tls_key_path),
+            )
+
         server = await asyncio.start_server(
             self._accept_client,
             host=self._host,
             port=self._port,
+            ssl=ssl_ctx,
         )
         self._server = server
         if server.sockets:
@@ -106,7 +268,10 @@ class DashboardServer:
             "dashboard_http_server_started",
             host=self._bound_host,
             port=self._bound_port,
-            auth_enabled=self._effective_token() is not None,
+            tls_enabled=ssl_ctx is not None,
+            auth_enabled=(
+                self._effective_token() is not None or self._effective_viewer_token() is not None
+            ),
         )
         return self.bound_address
 
@@ -176,16 +341,17 @@ class DashboardServer:
                 path = parsed.path or "/"
                 query = {k: v[0] for k, v in parse_qs(parsed.query).items() if v}
 
-                if not self._is_authorized(path, headers, query):
+                auth_status, auth_err = self._authorize(method, path, headers, query)
+                if auth_status != 200:
                     await self._send_response(
                         conn,
                         writer,
-                        401,
+                        auth_status,
                         "application/json; charset=utf-8",
                         _json_bytes(
                             {
-                                "error": "Unauthorized: provide Bearer token or X-QAegis-Token",
-                                "auth_required": True,
+                                "error": auth_err,
+                                "auth_required": auth_status == 401,
                             }
                         ),
                     )
@@ -258,17 +424,20 @@ class DashboardServer:
                 return (bytes(buf), False)
             return (bytes(buf), False)
 
-    def _is_authorized(
+    def _authorize(
         self,
+        method: str,
         path: str,
         headers: dict[str, str],
         query: dict[str, str],
-    ) -> bool:
+    ) -> tuple[int, str]:
+        """Enforce constant-time Operator vs read-only Viewer RBAC token authorization."""
         if path in _PUBLIC_PATHS:
-            return True
-        required = self._effective_token()
-        if required is None:
-            return True
+            return (200, "")
+        op_token = self._effective_token()
+        view_token = self._effective_viewer_token()
+        if op_token is None and view_token is None:
+            return (200, "")
         candidate = ""
         auth_hdr = headers.get("authorization", "")
         if auth_hdr.lower().startswith("bearer "):
@@ -278,8 +447,16 @@ class DashboardServer:
         elif "token" in query:
             candidate = query["token"].strip()
         if not candidate:
-            return False
-        return hmac.compare_digest(candidate.encode("utf-8"), required.encode("utf-8"))
+            return (401, "Unauthorized: provide Bearer token or X-QAegis-Token")
+
+        cand_bytes = candidate.encode("utf-8")
+        if op_token is not None and hmac.compare_digest(cand_bytes, op_token.encode("utf-8")):
+            return (200, "")
+        if view_token is not None and hmac.compare_digest(cand_bytes, view_token.encode("utf-8")):
+            if method in ("GET", "HEAD"):
+                return (200, "")
+            return (403, "Forbidden: Viewer token grants read-only access")
+        return (401, "Unauthorized: invalid Bearer token")
 
     async def _send_response(
         self,
@@ -380,7 +557,21 @@ class DashboardServer:
                 return (
                     200,
                     "application/json; charset=utf-8",
-                    _json_bytes({"auth_required": self._effective_token() is not None}),
+                    _json_bytes(
+                        {
+                            "auth_required": (
+                                self._effective_token() is not None
+                                or self._effective_viewer_token() is not None
+                            ),
+                            "tls_enabled": self.tls_enabled,
+                        }
+                    ),
+                )
+            if method == "GET" and path == "/openapi.json":
+                return (
+                    200,
+                    "application/json; charset=utf-8",
+                    _json_bytes(build_openapi_spec()),
                 )
 
             payload: dict[str, Any] = {}
@@ -474,6 +665,13 @@ class DashboardServer:
         if method == "GET" and path == "/api/identity/cbom":
             fmt = query.get("format", "cyclonedx")
             return rt.export_cbom(fmt=fmt)
+        if method == "POST" and path == "/api/identity/revoke":
+            return await rt.revoke_identity_key(
+                key_id=str(payload["key_id"]),
+                reason=str(payload.get("reason", "compromised")),
+            )
+        if method == "GET" and path == "/api/fleet":
+            return await rt.get_fleet_summary()
 
         # Module 1: Proof of Reality & Merkle Gossip
         if method == "GET" and path == "/api/reality/state":

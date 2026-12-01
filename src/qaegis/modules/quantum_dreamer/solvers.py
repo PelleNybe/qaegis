@@ -47,6 +47,80 @@ class QaoaSolution(BaseModel):
     solve_time_s: float
     mitigation_mode: str = "none"
     mitigated_expected_energy: float | None = None
+    convergence_history: list[float] = Field(default_factory=list)
+    decomposed: bool = False
+
+
+def compute_cvar_energy(
+    distribution: dict[str, float],
+    energy_fn: Callable[[str], float],
+    alpha: float = 1.0,
+) -> float:
+    """Compute Conditional Value-at-Risk (CVaR) expected energy over lowest `alpha` tail."""
+    if not distribution:
+        return 0.0
+    if alpha >= 0.9999:
+        return float(sum(prob * energy_fn(bs) for bs, prob in distribution.items()))
+
+    ranked = sorted(
+        ((energy_fn(bs), prob) for bs, prob in distribution.items() if prob > 0.0),
+        key=lambda item: item[0],
+    )
+    accum_prob = 0.0
+    weighted_sum = 0.0
+    for energy, prob in ranked:
+        take = min(prob, alpha - accum_prob)
+        if take <= 0.0:
+            break
+        weighted_sum += take * energy
+        accum_prob += take
+        if accum_prob >= alpha - 1e-12:
+            break
+    return float(weighted_sum / max(accum_prob, 1e-12))
+
+
+def compute_warm_start_relaxation(
+    problem: QuboProblem,
+    epsilon: float = 0.20,
+) -> list[float]:
+    """Compute bounded continuous probabilities c_i in [epsilon, 1-epsilon] for Warm-Start QAOA."""
+    from qaegis.modules.quantum_dreamer.decomposer import classical_tabu_init
+
+    bits, _energy = classical_tabu_init(problem, max_steps=32)
+    return [1.0 - epsilon if b == 1 else epsilon for b in bits]
+
+
+def build_warm_start_qaoa_circuit(
+    hamiltonian: IsingHamiltonian,
+    gammas: list[float],
+    betas: list[float],
+    initial_probs: list[float],
+    measure: bool = True,
+) -> QuantumCircuit:
+    """Build a Warm-Start QAOA circuit initialized at Ry(2*arcsin(sqrt(c_i))) with adapted mixer."""
+    if len(gammas) != len(betas) or not gammas:
+        raise ValueError("gammas and betas must be non-empty lists of equal length")
+    n = hamiltonian.num_qubits
+    thetas = [float(2.0 * np.arcsin(np.sqrt(np.clip(c, 0.01, 0.99)))) for c in initial_probs]
+    qc = QuantumCircuit(n, n if measure else 0)
+    for q in range(n):
+        qc.ry(thetas[q], q)
+
+    for gamma, beta in zip(gammas, betas, strict=True):
+        for q, h_i in enumerate(hamiltonian.linear_h):
+            if abs(h_i) > 1e-12:
+                qc.rz(2.0 * gamma * h_i, q)
+        for c in hamiltonian.couplings:
+            if abs(c.weight) > 1e-12:
+                qc.rzz(2.0 * gamma * c.weight, c.i, c.j)
+        for q in range(n):
+            qc.ry(-thetas[q], q)
+            qc.rz(-2.0 * beta, q)
+            qc.ry(thetas[q], q)
+
+    if measure:
+        qc.measure(range(n), range(n))
+    return qc
 
 
 def build_qaoa_circuit(
@@ -438,12 +512,34 @@ class QaoaSolver:
     def backend(self) -> QuantumBackend:
         return self._backend
 
-    def solve(self, problem: QuboProblem) -> QaoaSolution:
-        """Optimize QAOA angles (gamma, beta) for `problem` and return the best bitstring."""
+    def solve(
+        self,
+        problem: QuboProblem,
+        initial_params: tuple[list[float], list[float]] | None = None,
+    ) -> QaoaSolution:
+        """Optimize QAOA angles (gamma, beta) for `problem`, decomposing large graphs if needed."""
+        if problem.num_variables > self._config.max_direct_qubits:
+            from qaegis.modules.quantum_dreamer.decomposer import SubQuboDecomposer
+
+            decomposer = SubQuboDecomposer(
+                solver=self,
+                subproblem_size=self._config.subproblem_size,
+            )
+            return decomposer.solve(problem)
+        return self._solve_direct(problem, initial_params=initial_params)
+
+    def _solve_direct(
+        self,
+        problem: QuboProblem,
+        initial_params: tuple[list[float], list[float]] | None = None,
+    ) -> QaoaSolution:
+        """Direct variational QAOA solve with optional CVaR objective and Warm-Start mixer."""
         t0 = time.perf_counter()
         hamiltonian = qubo_to_ising(problem)
         p = self._config.qaoa_reps
         shots = self._config.qaoa_shots
+        cvar_alpha = self._config.cvar_alpha
+        warm_probs = compute_warm_start_relaxation(problem) if self._config.warm_start else None
 
         # Precompute energy cache for fast classical expectation evaluation
         energy_cache: dict[str, float] = {}
@@ -455,20 +551,51 @@ class QaoaSolver:
                 energy_cache[bs] = val
             return val
 
+        def _sample(gammas: list[float], betas: list[float]) -> dict[str, float]:
+            if warm_probs is not None:
+                ws_qc = build_warm_start_qaoa_circuit(
+                    hamiltonian, gammas, betas, warm_probs, measure=True
+                )
+                sim = (
+                    self._backend.simulator
+                    if isinstance(self._backend, AerNoisyBackend)
+                    else AerSimulator()
+                )
+                t_qc = transpile(ws_qc, sim, optimization_level=1)
+                counts = sim.run(t_qc, shots=shots).result().get_counts()
+                total = float(sum(counts.values()))
+                return {str(bs)[::-1]: float(cnt) / total for bs, cnt in counts.items()}
+            return self._backend.sample_distribution(hamiltonian, gammas, betas, shots)
+
         eval_count = 0
+        convergence_history: list[float] = []
 
         def _objective(params: np.ndarray) -> float:
             nonlocal eval_count
             eval_count += 1
             gammas = [float(x) for x in params[:p]]
             betas = [float(x) for x in params[p:]]
-            dist = self._backend.sample_distribution(hamiltonian, gammas, betas, shots)
-            return float(sum(prob * _energy(bs) for bs, prob in dist.items()))
+            dist = _sample(gammas, betas)
+            obj = compute_cvar_energy(dist, _energy, alpha=cvar_alpha)
+            convergence_history.append(round(obj, 6))
+            return obj
 
-        # Physically motivated linear adiabatic ramp initialization
-        init_gammas = np.linspace(0.25, 0.75, p, dtype=np.float64)
-        init_betas = np.linspace(0.60, 0.20, p, dtype=np.float64)
-        x0 = np.concatenate([init_gammas, init_betas])
+        if (
+            initial_params is not None
+            and len(initial_params[0]) == p
+            and len(initial_params[1]) == p
+        ):
+            x0 = np.concatenate(
+                [
+                    np.asarray(initial_params[0], dtype=np.float64),
+                    np.asarray(initial_params[1], dtype=np.float64),
+                ]
+            )
+        else:
+            # Physically motivated linear adiabatic ramp initialization
+            init_gammas = np.linspace(0.25, 0.75, p, dtype=np.float64)
+            init_betas = np.linspace(0.60, 0.20, p, dtype=np.float64)
+            x0 = np.concatenate([init_gammas, init_betas])
 
         opt_result = minimize(
             _objective,
@@ -480,7 +607,7 @@ class QaoaSolver:
         opt_gammas = [float(x) for x in best_params[:p]]
         opt_betas = [float(x) for x in best_params[p:]]
 
-        final_dist = self._backend.sample_distribution(hamiltonian, opt_gammas, opt_betas, shots)
+        final_dist = _sample(opt_gammas, opt_betas)
         expected_energy = float(sum(prob * _energy(bs) for bs, prob in final_dist.items()))
 
         # Select lowest-energy bitstring observed with meaningful probability
@@ -501,7 +628,13 @@ class QaoaSolver:
                 approx_ratio = 1.0
 
         top_probs = dict(sorted(final_dist.items(), key=lambda kv: -kv[1])[:8])
-        final_qc = build_qaoa_circuit(hamiltonian, opt_gammas, opt_betas, measure=True)
+        final_qc = (
+            build_warm_start_qaoa_circuit(
+                hamiltonian, opt_gammas, opt_betas, warm_probs, measure=True
+            )
+            if warm_probs is not None
+            else build_qaoa_circuit(hamiltonian, opt_gammas, opt_betas, measure=True)
+        )
         qasm3_str = str(qasm3.dumps(final_qc))
 
         mitigated_energy: float | None = None
@@ -544,4 +677,6 @@ class QaoaSolver:
             solve_time_s=time.perf_counter() - t0,
             mitigation_mode=self._config.mitigation_mode,
             mitigated_expected_energy=mitigated_energy,
+            convergence_history=convergence_history,
+            decomposed=False,
         )

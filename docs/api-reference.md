@@ -29,6 +29,7 @@ This page provides auto-generated API documentation from the strictly typed (`my
 ::: qaegis.modules.chameleon_fw.features
 ::: qaegis.modules.chameleon_fw.detector
 ::: qaegis.modules.chameleon_fw.crypto_agility
+::: qaegis.modules.chameleon_fw.stream_crypto
 
 ## Module 3: AI-to-Qubit Compiler
 
@@ -39,6 +40,7 @@ This page provides auto-generated API documentation from the strictly typed (`my
 ## Module 4: Quantum Dreaming & Error Mitigation
 
 ::: qaegis.modules.quantum_dreamer.solvers
+::: qaegis.modules.quantum_dreamer.decomposer
 ::: qaegis.modules.quantum_dreamer.backends.braket_backend
 ::: qaegis.modules.quantum_dreamer.backends.ionq_backend
 ::: qaegis.modules.quantum_dreamer.federated

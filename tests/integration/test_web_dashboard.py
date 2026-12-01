@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import ssl
 from pathlib import Path
 
 import httpx
@@ -333,6 +334,101 @@ async def test_web_dashboard_bearer_token_auth(tmp_path: Path) -> None:
             headers={"Authorization": "Bearer quantum-secret-token-99"},
         )
         assert ok_resp.status_code == 200
+
+
+@pytest.mark.integration
+async def test_web_dashboard_tls_rbac_openapi_and_fleet(tmp_path: Path) -> None:
+    """Verify HTTPS TLS, Viewer vs Operator RBAC (403 on writes), OpenAPI 3.1, and /api/fleet."""
+    from qaegis.dashboard.server import generate_self_signed_tls_cert
+
+    cert_p, key_p = generate_self_signed_tls_cert(tmp_path / "tls.crt", tmp_path / "tls.key")
+    cfg = QAegisConfig(
+        node_id="qaegis-tls-rbac",
+        data_dir=tmp_path / "data",
+        keys_dir=tmp_path / "keys",
+        db_path=tmp_path / "data" / "tls.db",
+        reality_stamp=RealityStampConfig(strict_nist_checks=False),
+    )
+    runtime = DashboardKernelRuntime(config=cfg)
+    async with (
+        DashboardServer(
+            runtime=runtime,
+            host="127.0.0.1",
+            port=0,
+            auth_token="operator-secret",
+            viewer_token="viewer-readonly",
+            tls_cert_path=cert_p,
+            tls_key_path=key_p,
+        ) as server,
+        httpx.AsyncClient(
+            base_url=server.url,
+            verify=ssl.create_default_context(cafile=str(cert_p)),
+            timeout=15.0,
+        ) as client,
+    ):
+        assert server.url.startswith("https://")
+
+        # Public OpenAPI 3.1 discovery
+        oas = (await client.get("/openapi.json")).json()
+        assert oas["openapi"] == "3.1.0"
+        assert "/api/fleet" in oas["paths"]
+
+        # Viewer token can read GET routes, but receives 403 Forbidden on mutating POST routes
+        assert (
+            await client.get("/api/fleet", headers={"Authorization": "Bearer viewer-readonly"})
+        ).status_code == 200
+        assert (
+            await client.post(
+                "/api/identity/rotate",
+                json={},
+                headers={"Authorization": "Bearer viewer-readonly"},
+            )
+        ).status_code == 403
+
+        # Operator token can revoke a key and inspect it in /api/fleet
+        ident = (
+            await client.get("/api/identity", headers={"Authorization": "Bearer operator-secret"})
+        ).json()
+        v1_kid = ident["active_bundle"]["key_id"]
+        rev_resp = await client.post(
+            "/api/identity/revoke",
+            json={"key_id": v1_kid, "reason": "compromised"},
+            headers={"Authorization": "Bearer operator-secret"},
+        )
+        assert rev_resp.status_code == 200
+        fleet = (
+            await client.get("/api/fleet", headers={"Authorization": "Bearer operator-secret"})
+        ).json()
+        assert fleet["crl"] is not None
+        assert any(e["key_id"] == v1_kid for e in fleet["crl"]["entries"])
+
+        # Binary base64 artifact signing & verification + error routes
+        import base64
+
+        bin_b64 = base64.b64encode(b"\x00\xff\x10qaegis-binary-v1.0.0").decode("ascii")
+        op_hdr = {"Authorization": "Bearer operator-secret"}
+        bsig = (
+            await client.post(
+                "/api/reality/sign-artifact",
+                json={"artifact_name": "fw.bin", "content_b64": bin_b64},
+                headers=op_hdr,
+            )
+        ).json()
+        bver = (
+            await client.post(
+                "/api/reality/verify-artifact",
+                json={"bundle": bsig, "content_b64": bin_b64},
+                headers=op_hdr,
+            )
+        ).json()
+        assert bver["valid"] is True
+        assert (await client.get("/api/fleet")).status_code == 401
+        assert (await client.get("/api/does-not-exist", headers=op_hdr)).status_code == 404
+        assert (
+            await client.post("/api/identity/revoke", json={"key_id": ""}, headers=op_hdr)
+        ).status_code == 400
+        assert (await client.get("/api/config", headers=op_hdr)).status_code == 200
+        assert (await client.post("/api/config/reset", json={}, headers=op_hdr)).status_code == 200
 
 
 @pytest.mark.integration

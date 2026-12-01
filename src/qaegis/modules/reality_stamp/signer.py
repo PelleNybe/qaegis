@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from qaegis.core.identity import (
     DeviceIdentity,
+    SignedRevocationList,
     TrustKeyring,
     compute_key_fingerprint,
     constant_time_equal,
@@ -136,6 +137,7 @@ def verify_reality_stamp(
     expected_public_key_fingerprint: str | None = None,
     keyring: TrustKeyring | None = None,
     metrics: QAegisMetrics | None = None,
+    revocation_list: SignedRevocationList | None = None,
 ) -> StampVerificationResult:
     """Perform offline verification of a RealityStamp, optional keyring, and Merkle proof."""
     canonical = stamp.payload.canonical_bytes()
@@ -172,6 +174,11 @@ def verify_reality_stamp(
         )
 
     keyring_err: str | None = None
+    if revocation_list is not None and revocation_list.is_revoked(
+        key_id=stamp.key_id, fingerprint=computed_fp
+    ):
+        fingerprint_ok = False
+        keyring_err = f"Signer key '{stamp.key_id}' has been cryptographically revoked"
     if keyring is not None:
         bundle = keyring.get_by_key_id(stamp.key_id) or keyring.get_by_version(stamp.key_version)
         if bundle is None:
@@ -379,6 +386,7 @@ def _verify_artifact_digests(
     actual_sha3_256: str,
     expected_public_key_fingerprint: str | None = None,
     keyring: TrustKeyring | None = None,
+    revocation_list: SignedRevocationList | None = None,
 ) -> ArtifactVerificationResult:
     size_ok = actual_size == bundle.size_bytes
     digest_ok = constant_time_equal(
@@ -416,6 +424,11 @@ def _verify_artifact_digests(
         )
 
     err_msg: str | None = None
+    if revocation_list is not None and revocation_list.is_revoked(
+        key_id=bundle.key_id, fingerprint=computed_fp
+    ):
+        fp_ok = False
+        err_msg = f"Signer key '{bundle.key_id}' has been cryptographically revoked"
     if keyring is not None:
         kr_entry = keyring.get_by_key_id(bundle.key_id) or keyring.get_by_version(
             bundle.key_version
@@ -465,6 +478,7 @@ def verify_artifact_bytes(
     bundle: ArtifactSignatureBundle,
     expected_public_key_fingerprint: str | None = None,
     keyring: TrustKeyring | None = None,
+    revocation_list: SignedRevocationList | None = None,
 ) -> ArtifactVerificationResult:
     """Verify in-memory bytes against a detached post-quantum ArtifactSignatureBundle."""
     return _verify_artifact_digests(
@@ -474,6 +488,7 @@ def verify_artifact_bytes(
         actual_sha3_256=hashlib.sha3_256(data).hexdigest(),
         expected_public_key_fingerprint=expected_public_key_fingerprint,
         keyring=keyring,
+        revocation_list=revocation_list,
     )
 
 
@@ -482,6 +497,7 @@ def verify_artifact_file(
     bundle: ArtifactSignatureBundle,
     expected_public_key_fingerprint: str | None = None,
     keyring: TrustKeyring | None = None,
+    revocation_list: SignedRevocationList | None = None,
 ) -> ArtifactVerificationResult:
     """Stream-verify a file on disk against a detached post-quantum ArtifactSignatureBundle."""
     actual_size, sha2, sha3 = _hash_stream_file(path)
@@ -492,4 +508,203 @@ def verify_artifact_file(
         actual_sha3_256=sha3,
         expected_public_key_fingerprint=expected_public_key_fingerprint,
         keyring=keyring,
+        revocation_list=revocation_list,
+    )
+
+
+# ------------------------------------------------------------------
+# in-toto DSSE + SLSA v1.0 Post-Quantum Provenance Attestations
+# ------------------------------------------------------------------
+
+DSSE_PAYLOAD_TYPE = "application/vnd.in-toto+json"
+SLSA_PREDICATE_TYPE = "https://slsa.dev/provenance/v1"
+
+
+def dsse_pae(payload_type: str, payload: bytes) -> bytes:
+    """Compute standard DSSE Pre-Authentication Encoding (PAE)."""
+    pt_bytes = payload_type.encode("utf-8")
+    return (
+        b"DSSEv1 "
+        + str(len(pt_bytes)).encode("ascii")
+        + b" "
+        + pt_bytes
+        + b" "
+        + str(len(payload)).encode("ascii")
+        + b" "
+        + payload
+    )
+
+
+class DsseSignatureEntry(BaseModel):
+    """Individual post-quantum signature entry inside a DSSE envelope."""
+
+    keyid: str
+    sig: str
+    alg: str
+    public_key_b64: str
+    public_key_fingerprint: str
+    key_version: int = 1
+
+
+class DsseEnvelope(BaseModel):
+    """Standards-compliant DSSE envelope carrying an in-toto SLSA v1.0 provenance statement."""
+
+    payloadType: str = DSSE_PAYLOAD_TYPE
+    payload: str
+    signatures: list[DsseSignatureEntry] = Field(min_length=1)
+
+
+def sign_file_dsse(
+    path: Path,
+    identity: DeviceIdentity,
+    use_stateless_hash_sig: bool = False,
+    qrng_nonce_hex: str | None = None,
+    builder_id: str = "https://github.com/PelleNybe/qaegis",
+    annotations: dict[str, Any] | None = None,
+) -> DsseEnvelope:
+    """Sign `path` as an in-toto SLSA v1.0 provenance attestation wrapped in a PQC DSSE envelope."""
+    size_bytes, sha2, sha3 = _hash_stream_file(path)
+    nonce = qrng_nonce_hex or os.urandom(32).hex()
+    statement = {
+        "_type": "https://in-toto.io/Statement/v1",
+        "subject": [
+            {
+                "name": path.name,
+                "digest": {"sha256": sha2, "sha3_256": sha3},
+            }
+        ],
+        "predicateType": SLSA_PREDICATE_TYPE,
+        "predicate": {
+            "buildDefinition": {
+                "buildType": "https://qaegis.coraxcolab.com/pqc-artifact/v1",
+                "externalParameters": {
+                    "artifact_name": path.name,
+                    "size_bytes": size_bytes,
+                    "annotations": annotations or {},
+                },
+            },
+            "runDetails": {
+                "builder": {"id": builder_id, "node_id": identity.node_id},
+                "metadata": {
+                    "invocationId": uuid.uuid4().hex,
+                    "startedOn": datetime.now(UTC).isoformat(),
+                    "qrngNonceHex": nonce,
+                },
+            },
+        },
+    }
+    payload_bytes = orjson.dumps(statement, option=orjson.OPT_SORT_KEYS)
+    pae_bytes = dsse_pae(DSSE_PAYLOAD_TYPE, payload_bytes)
+    alg, sig_bytes = identity.sign(pae_bytes, use_fallback=use_stateless_hash_sig)
+    pub_key = (
+        identity.fallback_sig_public if use_stateless_hash_sig else identity.primary_sig_public
+    )
+    return DsseEnvelope(
+        payloadType=DSSE_PAYLOAD_TYPE,
+        payload=base64.b64encode(payload_bytes).decode("ascii"),
+        signatures=[
+            DsseSignatureEntry(
+                keyid=identity.key_id,
+                sig=base64.b64encode(sig_bytes).decode("ascii"),
+                alg=alg,
+                public_key_b64=base64.b64encode(pub_key).decode("ascii"),
+                public_key_fingerprint=compute_key_fingerprint(pub_key),
+                key_version=identity.key_version,
+            )
+        ],
+    )
+
+
+def verify_file_dsse(
+    path: Path,
+    envelope: DsseEnvelope,
+    expected_public_key_fingerprint: str | None = None,
+    keyring: TrustKeyring | None = None,
+    revocation_list: SignedRevocationList | None = None,
+) -> ArtifactVerificationResult:
+    """Verify a file on disk against a post-quantum in-toto DSSE/SLSA v1.0 envelope."""
+    actual_size, actual_sha2, actual_sha3 = _hash_stream_file(path)
+    sig_entry = envelope.signatures[0]
+    try:
+        payload_bytes = base64.b64decode(envelope.payload)
+        statement = orjson.loads(payload_bytes)
+        pub_key = base64.b64decode(sig_entry.public_key_b64)
+        sig_bytes = base64.b64decode(sig_entry.sig)
+    except Exception as exc:
+        return ArtifactVerificationResult(
+            valid=False,
+            digest_ok=False,
+            size_ok=False,
+            fingerprint_ok=False,
+            signature_ok=False,
+            algorithm=sig_entry.alg,
+            key_id=sig_entry.keyid,
+            key_version=sig_entry.key_version,
+            error=f"Malformed DSSE envelope: {exc}",
+        )
+
+    subjects = statement.get("subject", [])
+    subj_digest = subjects[0].get("digest", {}) if subjects else {}
+    ext_params = (
+        statement.get("predicate", {}).get("buildDefinition", {}).get("externalParameters", {})
+    )
+    expected_size = ext_params.get("size_bytes")
+    size_ok = expected_size is None or int(expected_size) == actual_size
+    digest_ok = constant_time_equal(
+        actual_sha2.encode("ascii"), str(subj_digest.get("sha256", "")).encode("ascii")
+    ) and constant_time_equal(
+        actual_sha3.encode("ascii"), str(subj_digest.get("sha3_256", "")).encode("ascii")
+    )
+
+    computed_fp = compute_key_fingerprint(pub_key)
+    fp_ok = constant_time_equal(
+        computed_fp.encode("ascii"), sig_entry.public_key_fingerprint.encode("ascii")
+    )
+    if expected_public_key_fingerprint is not None:
+        fp_ok = fp_ok and constant_time_equal(
+            computed_fp.encode("ascii"), expected_public_key_fingerprint.encode("ascii")
+        )
+
+    err_msg: str | None = None
+    if revocation_list is not None and revocation_list.is_revoked(
+        key_id=sig_entry.keyid, fingerprint=computed_fp
+    ):
+        fp_ok = False
+        err_msg = f"Signer key '{sig_entry.keyid}' has been cryptographically revoked"
+    if keyring is not None:
+        kr_entry = keyring.get_by_key_id(sig_entry.keyid) or keyring.get_by_version(
+            sig_entry.key_version
+        )
+        if kr_entry is None:
+            fp_ok = False
+            err_msg = f"Key ID '{sig_entry.keyid}' not found in TrustKeyring"
+        else:
+            allowed_fps = (kr_entry.primary_sig_fingerprint, kr_entry.fallback_sig_fingerprint)
+            if not any(
+                constant_time_equal(computed_fp.encode("ascii"), a.encode("ascii"))
+                for a in allowed_fps
+            ):
+                fp_ok = False
+                err_msg = "DSSE signer public key does not match trusted keyring entry"
+
+    pae_bytes = dsse_pae(envelope.payloadType, payload_bytes)
+    try:
+        sig_ok = DeviceIdentity.verify(pae_bytes, sig_bytes, pub_key, sig_entry.alg)
+    except Exception as exc:
+        sig_ok = False
+        err_msg = f"DSSE signature verification error: {exc}"
+
+    if not digest_ok and err_msg is None:
+        err_msg = "DSSE subject SHA-256 / SHA3-256 digest mismatch"
+
+    return ArtifactVerificationResult(
+        valid=size_ok and digest_ok and fp_ok and sig_ok,
+        digest_ok=digest_ok,
+        size_ok=size_ok,
+        fingerprint_ok=fp_ok,
+        signature_ok=sig_ok,
+        algorithm=sig_entry.alg,
+        key_id=sig_entry.keyid,
+        key_version=sig_entry.key_version,
+        error=err_msg,
     )

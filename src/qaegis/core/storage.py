@@ -99,6 +99,34 @@ MIGRATIONS: list[tuple[int, str]] = [
             ON gossip_checkpoints (peer_node_id, tree_size DESC);
         """,
     ),
+    (
+        3,
+        """
+        CREATE TABLE IF NOT EXISTS revoked_keys (
+            key_id TEXT PRIMARY KEY,
+            node_id TEXT NOT NULL,
+            primary_sig_fingerprint TEXT NOT NULL,
+            fallback_sig_fingerprint TEXT NOT NULL DEFAULT '',
+            revoked_at_utc TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            revoked_by_key_id TEXT NOT NULL,
+            crl_hash TEXT NOT NULL
+        );
+        """,
+    ),
+    (
+        4,
+        """
+        CREATE TABLE IF NOT EXISTS qaoa_param_cache (
+            graph_signature TEXT PRIMARY KEY,
+            reps INTEGER NOT NULL,
+            gammas_json TEXT NOT NULL,
+            betas_json TEXT NOT NULL,
+            approx_ratio REAL NOT NULL,
+            updated_at_utc TEXT NOT NULL
+        );
+        """,
+    ),
 ]
 
 
@@ -738,3 +766,97 @@ class StorageEngine:
             cursor = await conn.execute("SELECT * FROM gossip_checkpoints ORDER BY id DESC;")
         rows = list(await cursor.fetchall())
         return [dict(r) for r in rows]
+
+    async def record_revoked_key(
+        self,
+        *,
+        key_id: str,
+        node_id: str,
+        primary_sig_fingerprint: str,
+        fallback_sig_fingerprint: str,
+        revoked_at_utc: str,
+        reason: str,
+        revoked_by_key_id: str,
+    ) -> None:
+        """Persist a revoked key entry idempotently with a canonical SHA-256 digest."""
+        crl_hash = _sha256_hex(
+            f"{key_id}|{node_id}|{primary_sig_fingerprint}|{revoked_at_utc}|{reason}".encode()
+        )
+        async with self.transaction() as conn:
+            await conn.execute(
+                """
+                INSERT OR REPLACE INTO revoked_keys (
+                    key_id, node_id, primary_sig_fingerprint, fallback_sig_fingerprint,
+                    revoked_at_utc, reason, revoked_by_key_id, crl_hash
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    key_id,
+                    node_id,
+                    primary_sig_fingerprint,
+                    fallback_sig_fingerprint,
+                    revoked_at_utc,
+                    reason,
+                    revoked_by_key_id,
+                    crl_hash,
+                ),
+            )
+
+    async def list_revoked_keys(self) -> list[dict[str, Any]]:
+        """List all persisted revoked keys ordered newest-first."""
+        conn = self._require_conn()
+        cursor = await conn.execute("SELECT * FROM revoked_keys ORDER BY revoked_at_utc DESC;")
+        return [dict(r) for r in await cursor.fetchall()]
+
+    async def save_qaoa_params(
+        self,
+        *,
+        graph_signature: str,
+        reps: int,
+        gammas: list[float],
+        betas: list[float],
+        approx_ratio: float,
+    ) -> None:
+        """Cache converged QAOA (gamma, beta) angles if they improve upon prior cached ratio."""
+        now_iso = datetime.now(UTC).isoformat()
+        async with self.transaction() as conn:
+            cur = await conn.execute(
+                "SELECT approx_ratio FROM qaoa_param_cache WHERE graph_signature = ?;",
+                (graph_signature,),
+            )
+            existing = await cur.fetchone()
+            if existing is not None and float(existing["approx_ratio"]) > approx_ratio:
+                return
+            await conn.execute(
+                """
+                INSERT OR REPLACE INTO qaoa_param_cache (
+                    graph_signature, reps, gammas_json, betas_json, approx_ratio, updated_at_utc
+                ) VALUES (?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    graph_signature,
+                    reps,
+                    orjson.dumps(gammas).decode("utf-8"),
+                    orjson.dumps(betas).decode("utf-8"),
+                    approx_ratio,
+                    now_iso,
+                ),
+            )
+
+    async def load_qaoa_params(
+        self,
+        graph_signature: str,
+    ) -> tuple[list[float], list[float], float] | None:
+        """Retrieve cached QAOA (gammas, betas, approx_ratio) for a graph family if present."""
+        conn = self._require_conn()
+        cur = await conn.execute(
+            "SELECT gammas_json, betas_json, approx_ratio FROM qaoa_param_cache "
+            "WHERE graph_signature = ?;",
+            (graph_signature,),
+        )
+        row = await cur.fetchone()
+        if row is None:
+            return None
+        gammas = [float(x) for x in orjson.loads(row["gammas_json"])]
+        betas = [float(x) for x in orjson.loads(row["betas_json"])]
+        return (gammas, betas, float(row["approx_ratio"]))

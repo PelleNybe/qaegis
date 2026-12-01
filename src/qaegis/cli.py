@@ -27,18 +27,32 @@ from qaegis.core.hardware_seal import (
     create_sealer_from_config,
     detect_pkcs11_library,
 )
-from qaegis.core.identity import IdentityManager, PublicIdentityBundle, TrustKeyring
+from qaegis.core.identity import (
+    IdentityManager,
+    PublicIdentityBundle,
+    RevocationReason,
+    SignedRevocationList,
+    TrustKeyring,
+)
 from qaegis.core.lifecycle import LifecycleManager
 from qaegis.core.storage import StorageEngine
 from qaegis.core.telemetry import QAegisMetrics, configure_logging
 from qaegis.modules.chameleon_fw.crypto_agility import CryptoAgilityEngine, EncryptedEnvelope
 from qaegis.modules.chameleon_fw.features import ThreatTier
+from qaegis.modules.chameleon_fw.stream_crypto import (
+    decrypt_file_stream,
+    encrypt_file_stream,
+    is_stream_encrypted_file,
+)
 from qaegis.modules.reality_stamp.gossip import MerkleGossipEnvelope, MerkleGossipNode
 from qaegis.modules.reality_stamp.signer import (
     ArtifactSignatureBundle,
+    DsseEnvelope,
     RealityStamp,
     sign_artifact_file,
+    sign_file_dsse,
     verify_artifact_file,
+    verify_file_dsse,
     verify_reality_stamp,
 )
 
@@ -282,6 +296,59 @@ def rotate_keys_cmd(
     console.print(table)
 
 
+@app.command("revoke-key")
+def revoke_key_cmd(
+    key_id: Annotated[str, typer.Argument(help="Key ID to cryptographically revoke.")],
+    reason: Annotated[
+        str,
+        typer.Option(
+            "--reason",
+            "-r",
+            help="Reason: compromised, superseded, retired, or cessation_of_operation.",
+        ),
+    ] = "compromised",
+    output: Annotated[
+        Path | None,
+        typer.Option("--output", "-o", help="Optional path to export the signed CRL JSON."),
+    ] = None,
+    config_file: Annotated[
+        Path | None,
+        typer.Option("--config", "-c", help="Optional YAML configuration file."),
+    ] = None,
+) -> None:
+    """Cryptographically revoke a key ID and publish a PQC-signed revocation list (CRL)."""
+    allowed_reasons: tuple[RevocationReason, ...] = (
+        "compromised",
+        "superseded",
+        "retired",
+        "cessation_of_operation",
+    )
+    if reason not in allowed_reasons:
+        console.print(f"[red]Invalid --reason '{reason}'. Use {', '.join(allowed_reasons)}.[/red]")
+        raise typer.Exit(code=2)
+
+    cfg = load_config(config_file)
+    cfg.ensure_directories()
+    mgr = IdentityManager(keys_dir=cfg.keys_dir, node_id=cfg.node_id, config=cfg.identity)
+    try:
+        crl = mgr.revoke_key(key_id=key_id, reason=reason)
+    except KeyError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=2) from exc
+
+    if output is not None:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_bytes(
+            orjson.dumps(
+                crl.model_dump(mode="json"), option=orjson.OPT_INDENT_2 | orjson.OPT_SORT_KEYS
+            )
+        )
+    console.print(
+        f"[yellow]Revoked key {key_id} ({reason}); signed CRL ({len(crl.entries)} entries) "
+        f"saved to {mgr.crl_path}[/yellow]"
+    )
+
+
 @app.command("demo")
 def demo_cmd(
     fast: Annotated[
@@ -512,6 +579,10 @@ def verify_stamp_cmd(
         Path | None,
         typer.Option("--keyring", "-k", help="Optional historical TrustKeyring JSON file."),
     ] = None,
+    crl_file: Annotated[
+        Path | None,
+        typer.Option("--crl", help="Optional PQC-signed revocation list JSON file."),
+    ] = None,
 ) -> None:
     """Offline cryptographic verifier for a Proof-of-Reality stamp, keyring, and Merkle proof."""
     if not stamp_file.is_file():
@@ -525,11 +596,18 @@ def verify_stamp_cmd(
             console.print(f"[red]Keyring file not found: {keyring_file}[/red]")
             raise typer.Exit(code=2)
         keyring = TrustKeyring.model_validate(orjson.loads(keyring_file.read_bytes()))
+    crl: SignedRevocationList | None = None
+    if crl_file is not None:
+        if not crl_file.is_file():
+            console.print(f"[red]CRL file not found: {crl_file}[/red]")
+            raise typer.Exit(code=2)
+        crl = SignedRevocationList.model_validate(orjson.loads(crl_file.read_bytes()))
 
     result = verify_reality_stamp(
         stamp,
         expected_public_key_fingerprint=expected_fingerprint,
         keyring=keyring,
+        revocation_list=crl,
     )
 
     table = Table(title=f"Reality Stamp Verification ({result.stamp_id})")
@@ -555,6 +633,14 @@ def sign_file_cmd(
             "--output", "-o", help="Detached signature JSON path (default: <file>.sig.json)."
         ),
     ] = None,
+    fmt: Annotated[
+        str,
+        typer.Option(
+            "--format",
+            "-f",
+            help="Signature format: qaegis (ArtifactSignatureBundle) or dsse (in-toto SLSA v1.0).",
+        ),
+    ] = "qaegis",
     stateless: Annotated[
         bool,
         typer.Option("--stateless", help="Sign with NIST FIPS 205 SLH-DSA instead of ML-DSA-65."),
@@ -568,11 +654,30 @@ def sign_file_cmd(
     if not file_path.is_file():
         console.print(f"[red]Target file not found: {file_path}[/red]")
         raise typer.Exit(code=2)
+    if fmt not in ("qaegis", "dsse"):
+        console.print(f"[red]Unsupported --format '{fmt}'. Use qaegis or dsse.[/red]")
+        raise typer.Exit(code=2)
 
     cfg = load_config(config_file)
     cfg.ensure_directories()
     mgr = IdentityManager(keys_dir=cfg.keys_dir, node_id=cfg.node_id, config=cfg.identity)
     identity = mgr.load_or_create()
+
+    if fmt == "dsse":
+        dsse_env = sign_file_dsse(file_path, identity=identity, use_stateless_hash_sig=stateless)
+        sig_out = output or Path(f"{file_path}.intoto.jsonl")
+        sig_out.parent.mkdir(parents=True, exist_ok=True)
+        sig_out.write_bytes(
+            orjson.dumps(
+                dsse_env.model_dump(mode="json"),
+                option=orjson.OPT_INDENT_2 | orjson.OPT_SORT_KEYS,
+            )
+        )
+        console.print(
+            f"[green]Signed {file_path.name} as in-toto DSSE/SLSA v1.0 "
+            f"({dsse_env.signatures[0].alg}) -> {sig_out}[/green]"
+        )
+        return
 
     sig_bundle = sign_artifact_file(
         file_path,
@@ -596,17 +701,23 @@ def sign_file_cmd(
 @app.command("verify-file")
 def verify_file_cmd(
     file_path: Annotated[Path, typer.Argument(help="Target file to verify.")],
-    sig_file: Annotated[Path, typer.Argument(help="Detached ArtifactSignatureBundle JSON file.")],
+    sig_file: Annotated[
+        Path, typer.Argument(help="Detached ArtifactSignatureBundle or DSSE JSON file.")
+    ],
     keyring_file: Annotated[
         Path | None,
         typer.Option("--keyring", "-k", help="Optional historical TrustKeyring JSON file."),
+    ] = None,
+    crl_file: Annotated[
+        Path | None,
+        typer.Option("--crl", help="Optional PQC-signed revocation list JSON file."),
     ] = None,
     expected_fingerprint: Annotated[
         str | None,
         typer.Option("--fingerprint", help="Optional expected SHA3-256 public key fingerprint."),
     ] = None,
 ) -> None:
-    """Verify a file against its detached NIST FIPS 204/205 post-quantum signature bundle."""
+    """Verify a file against its detached PQC signature bundle or in-toto DSSE envelope."""
     if not file_path.is_file():
         console.print(f"[red]Target file not found: {file_path}[/red]")
         raise typer.Exit(code=2)
@@ -614,20 +725,38 @@ def verify_file_cmd(
         console.print(f"[red]Signature file not found: {sig_file}[/red]")
         raise typer.Exit(code=2)
 
-    bundle = ArtifactSignatureBundle.model_validate(orjson.loads(sig_file.read_bytes()))
+    raw_sig = orjson.loads(sig_file.read_bytes())
     keyring: TrustKeyring | None = None
     if keyring_file is not None:
         if not keyring_file.is_file():
             console.print(f"[red]Keyring file not found: {keyring_file}[/red]")
             raise typer.Exit(code=2)
         keyring = TrustKeyring.model_validate(orjson.loads(keyring_file.read_bytes()))
+    crl: SignedRevocationList | None = None
+    if crl_file is not None:
+        if not crl_file.is_file():
+            console.print(f"[red]CRL file not found: {crl_file}[/red]")
+            raise typer.Exit(code=2)
+        crl = SignedRevocationList.model_validate(orjson.loads(crl_file.read_bytes()))
 
-    res = verify_artifact_file(
-        file_path,
-        bundle,
-        expected_public_key_fingerprint=expected_fingerprint,
-        keyring=keyring,
-    )
+    if isinstance(raw_sig, dict) and "payloadType" in raw_sig and "signatures" in raw_sig:
+        dsse_env = DsseEnvelope.model_validate(raw_sig)
+        res = verify_file_dsse(
+            file_path,
+            dsse_env,
+            expected_public_key_fingerprint=expected_fingerprint,
+            keyring=keyring,
+            revocation_list=crl,
+        )
+    else:
+        bundle = ArtifactSignatureBundle.model_validate(raw_sig)
+        res = verify_artifact_file(
+            file_path,
+            bundle,
+            expected_public_key_fingerprint=expected_fingerprint,
+            keyring=keyring,
+            revocation_list=crl,
+        )
     table = Table(title=f"Post-Quantum File Verification ({file_path.name})")
     table.add_column("Check", style="cyan")
     table.add_column("Status", style="green" if res.valid else "red")
@@ -637,6 +766,8 @@ def verify_file_cmd(
     table.add_row("SHA-256 & SHA3-256 Digest", str(res.digest_ok))
     table.add_row("Key Fingerprint / Keyring", str(res.fingerprint_ok))
     table.add_row("PQC Signature", str(res.signature_ok))
+    if res.error:
+        table.add_row("Diagnostic", res.error)
     console.print(table)
     if not res.valid:
         raise typer.Exit(code=1)
@@ -647,14 +778,14 @@ def encrypt_cmd(
     input_file: Annotated[Path, typer.Argument(help="Plaintext file to encrypt.")],
     output: Annotated[
         Path,
-        typer.Option("--output", "-o", help="Output EncryptedEnvelope JSON file."),
+        typer.Option("--output", "-o", help="Output EncryptedEnvelope JSON or `.qenc` stream."),
     ],
-    recipient_file: Annotated[
-        Path | None,
+    recipient_files: Annotated[
+        list[Path] | None,
         typer.Option(
             "--recipient",
             "-r",
-            help="Recipient PublicIdentityBundle JSON (defaults to local node public key).",
+            help="Recipient PublicIdentityBundle JSON (repeatable for multi-recipient stream).",
         ),
     ] = None,
     tier: Annotated[
@@ -665,6 +796,13 @@ def encrypt_cmd(
             help="Security tier: STANDARD, ELEVATED (ML-KEM-768), or QUANTUM_CRITICAL.",
         ),
     ] = "QUANTUM_CRITICAL",
+    stream: Annotated[
+        bool,
+        typer.Option(
+            "--stream",
+            help="Force constant-memory chunked AES-256-GCM streaming (.qenc) format.",
+        ),
+    ] = False,
     config_file: Annotated[
         Path | None,
         typer.Option("--config", "-c", help="Optional YAML configuration file."),
@@ -688,18 +826,35 @@ def encrypt_cmd(
     mgr = IdentityManager(keys_dir=cfg.keys_dir, node_id=cfg.node_id, config=cfg.identity)
     identity = mgr.load_or_create()
 
-    if recipient_file is not None:
-        if not recipient_file.is_file():
-            console.print(f"[red]Recipient public key file not found: {recipient_file}[/red]")
-            raise typer.Exit(code=2)
-        recipient = PublicIdentityBundle.model_validate(orjson.loads(recipient_file.read_bytes()))
+    recipients: list[PublicIdentityBundle] = []
+    if recipient_files:
+        for rf in recipient_files:
+            if not rf.is_file():
+                console.print(f"[red]Recipient public key file not found: {rf}[/red]")
+                raise typer.Exit(code=2)
+            recipients.append(PublicIdentityBundle.model_validate(orjson.loads(rf.read_bytes())))
     else:
-        recipient = identity.public_bundle()
+        recipients = [identity.public_bundle()]
+
+    use_streaming = stream or len(recipients) > 1 or input_file.stat().st_size > 1024 * 1024
+    if use_streaming:
+        summary = encrypt_file_stream(
+            input_path=input_file,
+            output_path=output,
+            sender=identity,
+            recipients=recipients,
+        )
+        console.print(
+            f"[green]Stream-encrypted {input_file.name} -> {output} "
+            f"({summary.chunk_count} chunk(s), {summary.recipient_count} recipient(s), "
+            f"{summary.elapsed_ms} ms)[/green]"
+        )
+        return
 
     engine = CryptoAgilityEngine(identity=identity, config=cfg.chameleon_fw)
     envelope = engine.encrypt(
         plaintext=input_file.read_bytes(),
-        recipient=recipient,
+        recipient=recipients[0],
         tier=tier_enum,
         associated_data=f"file:{input_file.name}".encode(),
     )
@@ -718,7 +873,9 @@ def encrypt_cmd(
 
 @app.command("decrypt")
 def decrypt_cmd(
-    envelope_file: Annotated[Path, typer.Argument(help="EncryptedEnvelope JSON file.")],
+    envelope_file: Annotated[
+        Path, typer.Argument(help="EncryptedEnvelope JSON or `.qenc` stream file.")
+    ],
     output: Annotated[
         Path,
         typer.Option("--output", "-o", help="Destination path for decrypted plaintext."),
@@ -731,12 +888,16 @@ def decrypt_cmd(
         Path | None,
         typer.Option("--keyring", "-k", help="Optional sender TrustKeyring JSON file."),
     ] = None,
+    crl_file: Annotated[
+        Path | None,
+        typer.Option("--crl", help="Optional PQC-signed revocation list JSON file."),
+    ] = None,
     config_file: Annotated[
         Path | None,
         typer.Option("--config", "-c", help="Optional YAML configuration file."),
     ] = None,
 ) -> None:
-    """Authenticate and decrypt a hybrid post-quantum Q-Aegis EncryptedEnvelope file."""
+    """Authenticate and decrypt a hybrid post-quantum Q-Aegis envelope or `.qenc` stream."""
     if not envelope_file.is_file():
         console.print(f"[red]Encrypted file not found: {envelope_file}[/red]")
         raise typer.Exit(code=2)
@@ -746,7 +907,6 @@ def decrypt_cmd(
     mgr = IdentityManager(keys_dir=cfg.keys_dir, node_id=cfg.node_id, config=cfg.identity)
     identity = mgr.load_or_create()
 
-    envelope = EncryptedEnvelope.model_validate(orjson.loads(envelope_file.read_bytes()))
     sender = (
         PublicIdentityBundle.model_validate(orjson.loads(sender_file.read_bytes()))
         if sender_file is not None
@@ -757,12 +917,34 @@ def decrypt_cmd(
         if keyring_file is not None
         else None
     )
+    crl = (
+        SignedRevocationList.model_validate(orjson.loads(crl_file.read_bytes()))
+        if crl_file is not None
+        else None
+    )
 
+    if is_stream_encrypted_file(envelope_file):
+        summary = decrypt_file_stream(
+            input_path=envelope_file,
+            output_path=output,
+            recipient_identity=identity,
+            expected_sender=sender,
+            expected_sender_keyring=keyring,
+            revocation_list=crl,
+        )
+        console.print(
+            f"[green]Stream-decrypted & verified {envelope_file.name} -> {output} "
+            f"({summary.plaintext_bytes} B, {summary.chunk_count} chunk(s))[/green]"
+        )
+        return
+
+    envelope = EncryptedEnvelope.model_validate(orjson.loads(envelope_file.read_bytes()))
     engine = CryptoAgilityEngine(identity=identity, config=cfg.chameleon_fw)
     plaintext = engine.decrypt(
         envelope,
         expected_sender=sender,
         expected_sender_keyring=keyring,
+        revocation_list=crl,
     )
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_bytes(plaintext)
@@ -942,9 +1124,31 @@ def dashboard_cmd(
         str | None,
         typer.Option(
             "--auth-token",
-            help="Optional Bearer token protecting API/SSE routes (or QAEGIS_DASHBOARD_TOKEN).",
+            help="Optional Operator Bearer token (full read/write) or QAEGIS_DASHBOARD_TOKEN.",
         ),
     ] = None,
+    viewer_token: Annotated[
+        str | None,
+        typer.Option(
+            "--viewer-token",
+            help="Optional read-only Viewer Bearer token (or QAEGIS_DASHBOARD_VIEWER_TOKEN).",
+        ),
+    ] = None,
+    tls_cert: Annotated[
+        Path | None,
+        typer.Option("--tls-cert", help="Optional PEM TLS certificate file to enable HTTPS."),
+    ] = None,
+    tls_key: Annotated[
+        Path | None,
+        typer.Option("--tls-key", help="Optional PEM TLS private key file to enable HTTPS."),
+    ] = None,
+    tls_self_signed: Annotated[
+        bool,
+        typer.Option(
+            "--tls-self-signed",
+            help="Auto-generate a local ECDSA self-signed TLS certificate for HTTPS.",
+        ),
+    ] = False,
     config_file: Annotated[
         Path | None,
         typer.Option("--config", "-c", help="Optional YAML configuration file."),
@@ -961,6 +1165,15 @@ def dashboard_cmd(
 
     async def _run_dashboard() -> None:
         from qaegis.dashboard import DashboardKernelRuntime, DashboardServer
+        from qaegis.dashboard.server import generate_self_signed_tls_cert
+
+        cert_path = tls_cert
+        key_path = tls_key
+        if tls_self_signed and (cert_path is None or key_path is None):
+            cert_path, key_path = generate_self_signed_tls_cert(
+                cfg.data_dir / "dashboard_tls.crt.pem",
+                cfg.data_dir / "dashboard_tls.key.pem",
+            )
 
         metrics = QAegisMetrics()
         runtime = DashboardKernelRuntime(
@@ -973,6 +1186,9 @@ def dashboard_cmd(
             host=host,
             port=port,
             auth_token=auth_token,
+            viewer_token=viewer_token,
+            tls_cert_path=cert_path,
+            tls_key_path=key_path,
         )
         await server.start()
         console.print(

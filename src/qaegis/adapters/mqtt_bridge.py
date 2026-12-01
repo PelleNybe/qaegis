@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from typing import Any
 
 import orjson
@@ -33,10 +34,11 @@ class MqttBridgeConfig(BaseModel):
         default_factory=lambda: ["reality_stamp.created", "chameleon.tier_changed"]
     )
     inbound_mqtt_topics: list[str] = Field(default_factory=lambda: ["qaegis/inbound/#"])
+    max_offline_buffer: int = Field(default=1000, ge=1, le=100_000)
 
 
 class AsyncMqttBridge:
-    """Bidirectional MQTT <-> Q-Aegis EventBus adapter with Pydantic payload translation."""
+    """Bidirectional MQTT <-> Q-Aegis EventBus adapter with store-and-forward offline buffering."""
 
     def __init__(self, bus: EventBus, config: MqttBridgeConfig | None = None) -> None:
         self._bus = bus
@@ -45,6 +47,8 @@ class AsyncMqttBridge:
         self._subscriptions: list[Subscription] = []
         self._connected = False
         self._outbound_dropped = 0
+        self._flushed_count = 0
+        self._offline_buffer: deque[tuple[str, bytes]] = deque()
         self._client = mqtt.Client(
             callback_api_version=CallbackAPIVersion.VERSION2,
             client_id=self._config.client_id,
@@ -64,8 +68,18 @@ class AsyncMqttBridge:
 
     @property
     def outbound_dropped_count(self) -> int:
-        """Return count of outbound EventBus events skipped while broker was disconnected."""
+        """Return count of oldest outbound events evicted when the offline buffer overflows."""
         return self._outbound_dropped
+
+    @property
+    def buffered_count(self) -> int:
+        """Return number of outbound events currently queued in the store-and-forward buffer."""
+        return len(self._offline_buffer)
+
+    @property
+    def flushed_count(self) -> int:
+        """Return total number of buffered offline events successfully flushed on reconnect."""
+        return self._flushed_count
 
     def map_bus_to_mqtt_topic(self, bus_topic: str) -> str:
         """Convert a dot-separated EventBus topic into a slash-separated MQTT topic."""
@@ -123,8 +137,23 @@ class AsyncMqttBridge:
         topic, data = self.encode_envelope_for_mqtt(envelope)
         if self._connected:
             self._client.publish(topic, payload=data, qos=self._config.qos)
-        else:
+            return
+        if len(self._offline_buffer) >= self._config.max_offline_buffer:
+            self._offline_buffer.popleft()
             self._outbound_dropped += 1
+        self._offline_buffer.append((topic, data))
+
+    def flush_offline_buffer(self) -> int:
+        """Drain buffered outbound frames in FIFO order once connected; returns count flushed."""
+        if not self._connected:
+            return 0
+        flushed = 0
+        while self._offline_buffer:
+            topic, data = self._offline_buffer.popleft()
+            self._client.publish(topic, payload=data, qos=self._config.qos)
+            flushed += 1
+            self._flushed_count += 1
+        return flushed
 
     def _on_connect(
         self,
@@ -139,7 +168,8 @@ class AsyncMqttBridge:
         if self._connected:
             for mqtt_topic in self._config.inbound_mqtt_topics:
                 client.subscribe(mqtt_topic, qos=self._config.qos)
-            logger.info("mqtt_bridge_connected", host=self._config.host)
+            flushed = self.flush_offline_buffer()
+            logger.info("mqtt_bridge_connected", host=self._config.host, flushed_offline=flushed)
 
     def _on_disconnect(
         self,

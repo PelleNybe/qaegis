@@ -29,7 +29,7 @@
 <h3>🛡️ Post-Quantum Security Today · 🧠 Deterministic Edge-AI in Milliseconds · ⚛️ Multi-Cloud Quantum Optimization Overnight</h3>
 
 <p>
-  <b>Q-Aegis (<code>v0.7.0</code>)</b> is an open-source, production-hardened platform, CLI toolkit, async Python SDK, and live Web Mission-Control GUI uniting <b>NIST FIPS 203 / 204 / 205 Post-Quantum Cryptography</b>, <b>PKCS#11 HSM &amp; TPM 2.0 hardware key sealing</b>, <b>AI-driven adaptive encryption</b>, <b>tamper-evident Merkle provenance</b>, and <b>error-mitigated multi-cloud QAOA</b>—engineered with <b>zero mocks, zero stubs, and zero cloud API keys required to launch</b>.
+  <b>Q-Aegis (<code>v1.0.0</code>)</b> is an open-source, production-hardened platform, CLI toolkit, async Python SDK, and live 9-tab Web Mission-Control GUI uniting <b>NIST FIPS 203 / 204 / 205 Post-Quantum Cryptography</b>, <b>streaming multi-recipient <code>.qenc</code> encryption</b>, <b>signed key revocation (CRL) &amp; DSSE/SLSA v1.0 provenance</b>, <b>PKCS#11 HSM &amp; TPM 2.0 hardware key sealing</b>, <b>AI-driven adaptive encryption</b>, and <b>CVaR/Warm-Start/Sub-QUBO multi-cloud QAOA</b>—engineered with <b>zero mocks, zero stubs, and zero cloud API keys required to launch</b>.
 </p>
 
 </div>
@@ -97,7 +97,7 @@ qaegis demo --fast   # Rapid CI / smoke showcase (~8s)
 
 ```text
 ╭────────────────────────────────────────────────────────────────────────╮
-│ Q-Aegis v0.7.0 — Quantum-Secured Autonomous Edge-AI Demo               │
+│ Q-Aegis v1.0.0 — Quantum-Secured Autonomous Edge-AI Demo               │
 │ Executing real NIST PQC (liboqs), ONNX Runtime, Qiskit QAOA & ZNE+TREX │
 ╰────────────────────────────────────────────────────────────────────────╯
 ┏━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
@@ -363,6 +363,7 @@ Measured locally via `.venv/bin/python benchmarks/run_benchmarks.py` ([benchmark
 - [x] **v0.5.0:** Leaf-bound Merkle proof verification, Chameleon replay/cipher-suite/recipient defense, serialized SQLite WAL transactions + row integrity checks, self-contained ONNX standardization, and **11x–16x faster QAOA** via cached `ParameterVector` circuits.
 - [x] **v0.6.0:** **Live Web Mission-Control Dashboard & Hot-Config Control Plane (`qaegis dashboard`)** — offline-ready 8-tab SSE web UI overseeing every subsystem, audit chain, and live YAML configuration.
 - [x] **v0.7.0:** **High-Level `QAegisClient` Python SDK, Post-Quantum File Signing & Hybrid Encryption CLI (`sign-file`, `verify-file`, `encrypt`, `decrypt`, `init-config`), Web UI Artifact Signer, Clean `stderr` Telemetry, and 10x Faster CLI Startup.**
+- [x] **v1.0.0:** **Streaming Multi-Recipient `.qenc` Encryption, Signed CRL (`revoke-key`), in-toto DSSE + SLSA v1.0 Provenance, CVaR / Warm-Start / Sub-QUBO QAOA with SQLite Parameter Transfer, HTTPS/TLS + RBAC + OpenAPI 3.1 + 9-Tab Fleet & Sparklines Dashboard, MQTT Store-and-Forward, Docker Compose Stack, Hardened Helm Chart & Automated Release CI.**
 
 ---
 
@@ -400,7 +401,7 @@ Contributions, benchmark reports, and backend plugins are warmly welcomed! Pleas
   title        = {Q-Aegis: Quantum-Secured Autonomous Edge-AI Platform},
   author       = {Pelle and {Corax CoLAB}},
   year         = {2026},
-  version      = {0.7.0},
+  version      = {1.0.0},
   license      = {Apache-2.0},
   url          = {https://github.com/PelleNybe/qaegis}
 }

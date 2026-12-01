@@ -1,6 +1,6 @@
 # Q-Aegis Documentation
 
-**Quantum-Secured Autonomous Edge-AI, Post-Quantum Security & Multi-Cloud Quantum Optimization Platform (`v0.7.0`)**
+**Quantum-Secured Autonomous Edge-AI, Post-Quantum Security & Multi-Cloud Quantum Optimization Platform (`v1.0.0`)**
 
 Welcome to the official documentation for **Q-Aegis**—an open-source (Apache-2.0), strictly typed, zero-mock platform unifying **NIST FIPS 203 / 204 / 205 Post-Quantum Cryptography**, **hardware key sealing (`PKCS#11` HSM & `TPM 2.0`)**, **Edge-AI tensor-to-qubit compilation**, **multi-cloud federated QAOA with ZNE & TREX error mitigation**, a **Live Web Mission-Control Dashboard**, and the **`QAegisClient` Python SDK**.
 

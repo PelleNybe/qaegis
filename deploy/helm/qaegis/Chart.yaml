@@ -1,0 +1,19 @@
+apiVersion: v2
+name: qaegis
+description: Hardened Kubernetes Helm chart for Q-Aegis Post-Quantum Edge Security & Hybrid Quantum-AI Kernel
+type: application
+version: 1.0.0
+appVersion: "1.0.0"
+home: https://github.com/PelleNybe/qaegis
+sources:
+  - https://github.com/PelleNybe/qaegis
+keywords:
+  - post-quantum
+  - pqc
+  - ml-dsa
+  - ml-kem
+  - qaoa
+  - edge-security
+maintainers:
+  - name: PelleNybe
+    url: https://github.com/PelleNybe

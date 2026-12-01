@@ -10,7 +10,30 @@
     eventsPaused: false,
     sse: null,
     lastCbom: null,
+    cpuHistory: [],
+    ramHistory: [],
+    uploadedArtifactB64: null,
   };
+
+  function renderSparkline(svgId, values, strokeColor) {
+    const svg = document.getElementById(svgId);
+    if (!svg || values.length === 0) return;
+    const pts = values.length === 1 ? [values[0], values[0]] : values;
+    const w = 180;
+    const h = 34;
+    const maxV = Math.max(100, ...pts);
+    const step = w / Math.max(1, pts.length - 1);
+    const coords = pts.map((v, i) => {
+      const x = (i * step).toFixed(1);
+      const y = (h - 3 - (Math.max(0, v) / maxV) * (h - 6)).toFixed(1);
+      return `${x},${y}`;
+    });
+    const linePts = coords.join(" ");
+    const areaPts = `0,${h} ${linePts} ${w},${h}`;
+    svg.innerHTML =
+      `<polygon points="${areaPts}" fill="${strokeColor}" fill-opacity="0.14" />` +
+      `<polyline points="${linePts}" fill="none" stroke="${strokeColor}" stroke-width="1.8" stroke-linejoin="round" />`;
+  }
 
   const SECTION_META = [
     { key: "_root", title: "Core Node & Storage Paths", keys: ["node_id", "data_dir", "keys_dir", "db_path"] },
@@ -96,6 +119,7 @@
     });
     if (tabName === "config") loadConfigCenter();
     if (tabName === "identity") loadIdentityTab();
+    if (tabName === "fleet") loadFleetTab();
     if (tabName === "reality") loadRealityTab();
     if (tabName === "dreamer") loadDreamerTab();
     if (tabName === "entropy") loadAuditLedger();
@@ -125,10 +149,16 @@
 
     document.getElementById("kpiCpu").textContent = `${ov.host.cpu_percent.toFixed(1)}%`;
     document.getElementById("meterCpu").style.width = `${Math.min(100, ov.host.cpu_percent)}%`;
+    state.cpuHistory.push(Number(ov.host.cpu_percent) || 0);
+    if (state.cpuHistory.length > 60) state.cpuHistory.shift();
+    renderSparkline("sparkCpu", state.cpuHistory, "#14b8a6");
     document.getElementById("kpiCpuSub").textContent = `${ov.host.cpu_count_logical} logical cores · ${ov.host.platform}`;
 
     document.getElementById("kpiRam").textContent = `${ov.host.ram_percent.toFixed(1)}%`;
     document.getElementById("meterRam").style.width = `${Math.min(100, ov.host.ram_percent)}%`;
+    state.ramHistory.push(Number(ov.host.ram_percent) || 0);
+    if (state.ramHistory.length > 60) state.ramHistory.shift();
+    renderSparkline("sparkRam", state.ramHistory, "#22d3ee");
     document.getElementById("kpiRamSub").textContent = `${ov.host.ram_used_gb}/${ov.host.ram_total_gb} GB · RSS ${ov.host.process_rss_mb} MB`;
 
     const rs = ov.subsystems.reality_stamp;
@@ -449,6 +479,29 @@
   }
 
   /* Module 1: Proof of Reality & Gossip */
+  async function loadFleetTab() {
+    const fl = await api("/api/fleet");
+    const peers = Object.entries(fl.gossip.latest_roots || {});
+    document.getElementById("fleetPeersBox").innerHTML = peers.length
+      ? peers
+          .map(
+            ([p, info]) =>
+              `<div class="matrix-row"><span>${esc(p)} (size=${info.tree_size})</span><strong>${esc(info.merkle_root.slice(0, 22))}...</strong></div>`
+          )
+          .join("")
+      : `<div class="matrix-row"><span>Local Node</span><strong>${esc(fl.local_node_id)} (0 remote peers witnessed yet)</strong></div>`;
+
+    const entries = fl.crl && fl.crl.entries ? fl.crl.entries : [];
+    document.getElementById("fleetCrlBox").innerHTML = entries.length
+      ? entries
+          .map(
+            (e) =>
+              `<div class="matrix-row"><span>${esc(e.key_id)} (${esc(e.reason)})</span><strong>revoked ${esc(String(e.revoked_at_utc).slice(0, 19))}Z</strong></div>`
+          )
+          .join("")
+      : `<div class="matrix-row"><span>Revoked Keys</span><strong>0 (all active/historical keys valid)</strong></div>`;
+  }
+
   async function loadRealityTab() {
     const [st, gos] = await Promise.all([api("/api/reality/state"), api("/api/gossip")]);
     document.querySelector("#merkleLeavesTable tbody").innerHTML = (st.persisted_leaves || [])
@@ -746,16 +799,41 @@
       await loadRealityTab();
     });
 
+    const fileInput = document.getElementById("artifactFileInput");
+    if (fileInput) {
+      fileInput.addEventListener("change", (ev) => {
+        const file = ev.target.files && ev.target.files[0];
+        if (!file) {
+          state.uploadedArtifactB64 = null;
+          return;
+        }
+        document.getElementById("artifactNameInput").value = file.name;
+        const reader = new FileReader();
+        reader.onload = () => {
+          const raw = String(reader.result || "");
+          const commaIdx = raw.indexOf(",");
+          state.uploadedArtifactB64 = commaIdx >= 0 ? raw.slice(commaIdx + 1) : raw;
+          toast(`Loaded binary artifact ${file.name} (${file.size} B)`);
+        };
+        reader.readAsDataURL(file);
+      });
+    }
+
     document.getElementById("signArtifactForm").addEventListener("submit", async (e) => {
       e.preventDefault();
       try {
+        const bodyObj = {
+          artifact_name: document.getElementById("artifactNameInput").value,
+          use_stateless_hash_sig: document.getElementById("artifactStatelessSelect").value === "true",
+        };
+        if (state.uploadedArtifactB64) {
+          bodyObj.content_b64 = state.uploadedArtifactB64;
+        } else {
+          bodyObj.content_text = document.getElementById("artifactContentInput").value;
+        }
         const bundle = await api("/api/reality/sign-artifact", {
           method: "POST",
-          body: JSON.stringify({
-            artifact_name: document.getElementById("artifactNameInput").value,
-            content_text: document.getElementById("artifactContentInput").value,
-            use_stateless_hash_sig: document.getElementById("artifactStatelessSelect").value === "true",
-          }),
+          body: JSON.stringify(bodyObj),
         });
         document.getElementById("artifactBundleOutput").value = JSON.stringify(bundle, null, 2);
         toast(`Signed detached bundle (${bundle.algorithm})`);
@@ -767,12 +845,15 @@
     document.getElementById("verifyArtifactBtn").addEventListener("click", async () => {
       try {
         const bundle = JSON.parse(document.getElementById("artifactBundleOutput").value);
+        const verBody = { bundle };
+        if (state.uploadedArtifactB64) {
+          verBody.content_b64 = state.uploadedArtifactB64;
+        } else {
+          verBody.content_text = document.getElementById("artifactContentInput").value;
+        }
         const res = await api("/api/reality/verify-artifact", {
           method: "POST",
-          body: JSON.stringify({
-            bundle,
-            content_text: document.getElementById("artifactContentInput").value,
-          }),
+          body: JSON.stringify(verBody),
         });
         document.getElementById("verifyArtifactResult").innerHTML = `
           <div class="matrix-list">
@@ -1040,6 +1121,7 @@
     });
 
     document.getElementById("refreshAuditBtn").addEventListener("click", loadAuditLedger);
+    document.getElementById("refreshFleetBtn")?.addEventListener("click", loadFleetTab);
     document.getElementById("loadMetricsBtn").addEventListener("click", async () => {
       const txt = await api("/api/metrics/raw");
       document.getElementById("prometheusOutput").textContent = txt;

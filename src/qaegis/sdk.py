@@ -12,6 +12,8 @@ from qaegis.core.identity import (
     DeviceIdentity,
     IdentityManager,
     PublicIdentityBundle,
+    RevocationReason,
+    SignedRevocationList,
     TrustKeyring,
 )
 from qaegis.core.lifecycle import LifecycleManager
@@ -21,6 +23,12 @@ from qaegis.modules.chameleon_fw.crypto_agility import EncryptedEnvelope
 from qaegis.modules.chameleon_fw.detector import ThreatTier
 from qaegis.modules.chameleon_fw.features import SensitivityTag, TrafficObservation
 from qaegis.modules.chameleon_fw.service import ChameleonFirewallService, ProtectedPacket
+from qaegis.modules.chameleon_fw.stream_crypto import (
+    StreamDecryptionSummary,
+    StreamEncryptionSummary,
+    decrypt_file_stream,
+    encrypt_file_stream,
+)
 from qaegis.modules.quantum_dreamer.service import QuantumDreamerService
 from qaegis.modules.quantum_dreamer.solvers import QaoaSolution, QaoaSolver
 from qaegis.modules.quantum_entropy.harvester import QuantumDistributionBatch, QuantumEntropyPool
@@ -36,10 +44,13 @@ from qaegis.modules.reality_stamp.service import RealityStampService
 from qaegis.modules.reality_stamp.signer import (
     ArtifactSignatureBundle,
     ArtifactVerificationResult,
+    DsseEnvelope,
     RealityStamp,
     StampVerificationResult,
     sign_artifact_file,
+    sign_file_dsse,
     verify_artifact_file,
+    verify_file_dsse,
     verify_reality_stamp,
 )
 
@@ -231,12 +242,111 @@ class QAegisClient:
         file_path: Path | str,
         signature_bundle: ArtifactSignatureBundle,
         use_keyring: bool = True,
+        revocation_list: SignedRevocationList | None = None,
     ) -> ArtifactVerificationResult:
         """Verify a file on disk against its detached post-quantum ArtifactSignatureBundle."""
         return verify_artifact_file(
             Path(file_path),
             signature_bundle,
             keyring=self.keyring if use_keyring else None,
+            revocation_list=revocation_list or self._identity_mgr.load_crl(),
+        )
+
+    async def sign_file_dsse(
+        self,
+        file_path: Path | str,
+        stateless: bool = False,
+        annotations: dict[str, Any] | None = None,
+    ) -> DsseEnvelope:
+        """Sign any file as a post-quantum in-toto DSSE + SLSA v1.0 provenance attestation."""
+        if self._reality is None:
+            raise RuntimeError("QAegisClient is not started")
+        qrng = await self._reality._qrng.harvest(num_bytes=32)
+        return await asyncio.to_thread(
+            sign_file_dsse,
+            Path(file_path),
+            self.identity,
+            stateless,
+            qrng.raw_hex,
+            "https://github.com/PelleNybe/qaegis",
+            annotations,
+        )
+
+    def verify_file_dsse(
+        self,
+        file_path: Path | str,
+        envelope: DsseEnvelope,
+        use_keyring: bool = True,
+        revocation_list: SignedRevocationList | None = None,
+    ) -> ArtifactVerificationResult:
+        """Verify a file on disk against its in-toto DSSE/SLSA v1.0 provenance envelope."""
+        return verify_file_dsse(
+            Path(file_path),
+            envelope,
+            keyring=self.keyring if use_keyring else None,
+            revocation_list=revocation_list or self._identity_mgr.load_crl(),
+        )
+
+    async def revoke_key(
+        self,
+        key_id: str,
+        reason: RevocationReason = "compromised",
+    ) -> SignedRevocationList:
+        """Cryptographically revoke `key_id`, publish a signed CRL, and record in SQLite WAL."""
+        crl = await asyncio.to_thread(
+            self._identity_mgr.revoke_key,
+            key_id,
+            reason,
+            self._metrics,
+        )
+        self._identity = self._identity_mgr.load_or_create()
+        for entry in crl.entries:
+            await self._storage.record_revoked_key(
+                key_id=entry.key_id,
+                node_id=entry.node_id,
+                primary_sig_fingerprint=entry.primary_sig_fingerprint,
+                fallback_sig_fingerprint=entry.fallback_sig_fingerprint,
+                revoked_at_utc=entry.revoked_at_utc.isoformat(),
+                reason=entry.reason,
+                revoked_by_key_id=entry.revoked_by_key_id,
+            )
+        return crl
+
+    async def encrypt_file_stream(
+        self,
+        input_path: Path | str,
+        output_path: Path | str,
+        recipients: list[PublicIdentityBundle] | None = None,
+        chunk_size: int = 65536,
+    ) -> StreamEncryptionSummary:
+        """Stream-encrypt a file of arbitrary size for one or more PQC recipients."""
+        targets = recipients or [self.public_bundle]
+        return await asyncio.to_thread(
+            encrypt_file_stream,
+            Path(input_path),
+            Path(output_path),
+            self.identity,
+            targets,
+            chunk_size,
+        )
+
+    async def decrypt_file_stream(
+        self,
+        input_path: Path | str,
+        output_path: Path | str,
+        expected_sender: PublicIdentityBundle | None = None,
+        use_local_keyring: bool = False,
+        revocation_list: SignedRevocationList | None = None,
+    ) -> StreamDecryptionSummary:
+        """Verify and stream-decrypt a `.qenc` file using this node's identity."""
+        return await asyncio.to_thread(
+            decrypt_file_stream,
+            Path(input_path),
+            Path(output_path),
+            self.identity,
+            expected_sender,
+            self.keyring if use_local_keyring else None,
+            revocation_list or self._identity_mgr.load_crl(),
         )
 
     # 2. Quantum Chameleon Hybrid Encryption & AI Firewall

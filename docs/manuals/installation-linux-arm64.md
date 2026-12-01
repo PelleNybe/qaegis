@@ -1,6 +1,6 @@
 # Installation Manual: Linux (`x86_64`) & Edge ARM64 (Raspberry Pi 5)
 
-This guide covers clean, reproducible installation of **Q-Aegis `v0.7.0`** on Ubuntu 22.04/24.04 (`x86_64`), Debian 12+, and 64-bit ARM edge hardware such as **Raspberry Pi 5** (Raspberry Pi OS 64-bit / Ubuntu Server ARM64).
+This guide covers clean, reproducible installation of **Q-Aegis `v1.0.0`** on Ubuntu 22.04/24.04 (`x86_64`), Debian 12+, and 64-bit ARM edge hardware such as **Raspberry Pi 5** (Raspberry Pi OS 64-bit / Ubuntu Server ARM64).
 
 ---
 
@@ -110,8 +110,8 @@ Expected `qaegis doctor` output confirms:
 To build a hardened non-root container image directly from the repository:
 
 ```bash
-docker build -f deploy/docker/Dockerfile -t qaegis:0.7.0 .
-docker run --rm qaegis:0.7.0 doctor
+docker build -f deploy/docker/Dockerfile -t qaegis:1.0.0 .
+docker run --rm qaegis:1.0.0 doctor
 ```
 
 For cross-platform builds using Docker Buildx:
@@ -120,5 +120,24 @@ For cross-platform builds using Docker Buildx:
 docker buildx build \
   --platform linux/amd64,linux/arm64 \
   -f deploy/docker/Dockerfile \
-  -t ghcr.io/pellenybe/qaegis:0.7.0 .
+  -t ghcr.io/pellenybe/qaegis:1.0.0 .
+```
+
+---
+
+## 6. Full-Stack Docker Compose & Kubernetes Helm Deployment
+
+Launch Q-Aegis together with Prometheus, Grafana (auto-provisioned dashboards), and Eclipse Mosquitto MQTT:
+
+```bash
+docker compose -f deploy/docker/docker-compose.yml up --build -d
+```
+
+Or deploy onto Kubernetes using the hardened non-root Helm chart (`deploy/helm/qaegis/`):
+
+```bash
+helm upgrade --install qaegis ./deploy/helm/qaegis \
+  --namespace qaegis --create-namespace \
+  --set dashboard.enabled=true \
+  --set metrics.serviceMonitor.enabled=true
 ```

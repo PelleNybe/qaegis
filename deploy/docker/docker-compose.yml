@@ -1,0 +1,100 @@
+# Q-Aegis Full-Stack Local & Edge Deployment (Kernel + Dashboard + Prometheus + Grafana + Mosquitto)
+# Usage: docker compose -f deploy/docker/docker-compose.yml up --build -d
+
+services:
+  qaegis:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    image: ghcr.io/pellenybe/qaegis:1.0.0
+    container_name: qaegis-node
+    restart: unless-stopped
+    command:
+      - run
+      - --dashboard
+      - --dashboard-host
+      - 0.0.0.0
+      - --dashboard-port
+      - "8080"
+    environment:
+      QAEGIS_NODE_ID: qaegis-compose-01
+      QAEGIS_TELEMETRY__PROMETHEUS_HOST: 0.0.0.0
+      QAEGIS_TELEMETRY__PROMETHEUS_PORT: "9108"
+      QAEGIS_DASHBOARD__AUTH_TOKEN: "${QAEGIS_DASHBOARD_TOKEN:-}"
+      QAEGIS_DASHBOARD__VIEWER_TOKEN: "${QAEGIS_VIEWER_TOKEN:-}"
+    ports:
+      - "8080:8080"
+      - "9108:9108"
+    volumes:
+      - qaegis_data:/var/lib/qaegis/data
+      - qaegis_keys:/var/lib/qaegis/keys
+      - ../config/qaegis.example.yaml:/etc/qaegis/qaegis.yaml:ro
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    depends_on:
+      mosquitto:
+        condition: service_started
+    networks:
+      - qaegis_mesh
+
+  prometheus:
+    image: prom/prometheus:v3.2.1
+    container_name: qaegis-prometheus
+    restart: unless-stopped
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=15d"
+    ports:
+      - "9090:9090"
+    volumes:
+      - ../prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ../prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus_data:/prometheus
+    depends_on:
+      - qaegis
+    networks:
+      - qaegis_mesh
+
+  grafana:
+    image: grafana/grafana:11.5.2
+    container_name: qaegis-grafana
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: "${GRAFANA_ADMIN_USER:-admin}"
+      GF_SECURITY_ADMIN_PASSWORD: "${GRAFANA_ADMIN_PASSWORD:-qaegis-admin}"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    ports:
+      - "3000:3000"
+    volumes:
+      - ../grafana/provisioning/datasources/prometheus.yml:/etc/grafana/provisioning/datasources/prometheus.yml:ro
+      - ../grafana/provisioning/dashboards/dashboards.yml:/etc/grafana/provisioning/dashboards/dashboards.yml:ro
+      - ../grafana/qaegis-dashboard.json:/var/lib/grafana/dashboards/qaegis-dashboard.json:ro
+      - grafana_data:/var/lib/grafana
+    depends_on:
+      - prometheus
+    networks:
+      - qaegis_mesh
+
+  mosquitto:
+    image: eclipse-mosquitto:2.0.21
+    container_name: qaegis-mosquitto
+    restart: unless-stopped
+    ports:
+      - "1883:1883"
+    volumes:
+      - ./mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+    networks:
+      - qaegis_mesh
+
+volumes:
+  qaegis_data:
+  qaegis_keys:
+  prometheus_data:
+  grafana_data:
+
+networks:
+  qaegis_mesh:
+    driver: bridge

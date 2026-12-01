@@ -38,6 +38,22 @@ class Ros2BridgeConfig(BaseModel):
     qos_depth: int = 10
 
 
+def normalize_ros2_perception_payload(
+    raw_text: str,
+    default_sensor_id: str = "ros2_sensor",
+) -> dict[str, Any]:
+    """Normalize raw ROS 2 `std_msgs/String` data into a Q-Aegis `perception.ros2` payload."""
+    try:
+        decoded: Any = orjson.loads(raw_text)
+        if isinstance(decoded, dict):
+            normalized = dict(decoded)
+            normalized.setdefault("sensor_id", default_sensor_id)
+            return normalized
+        return {"sensor_id": default_sensor_id, "data": decoded}
+    except orjson.JSONDecodeError:
+        return {"sensor_id": default_sensor_id, "raw_text": raw_text}
+
+
 class Ros2Bridge:
     """Bridges ROS 2 DDS topics (`std_msgs/String` JSON envelopes) with the Q-Aegis EventBus."""
 
@@ -136,11 +152,7 @@ class Ros2Bridge:
         if self._loop is None or not self._loop.is_running():
             return
         raw = str(getattr(msg, "data", ""))
-        try:
-            decoded: Any = orjson.loads(raw)
-            payload: dict[str, Any] = decoded if isinstance(decoded, dict) else {"data": decoded}
-        except orjson.JSONDecodeError:
-            payload = {"raw_text": raw}
+        payload = normalize_ros2_perception_payload(raw, default_sensor_id=self._config.node_name)
         asyncio.run_coroutine_threadsafe(
             self._bus.publish("perception.ros2", payload=payload, source="adapters.ros2"),
             self._loop,

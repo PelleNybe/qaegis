@@ -5,6 +5,16 @@ All notable changes to **Q-Aegis** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0] - 2026-12-01
+
+### Added
+- **Streaming Multi-Recipient Hybrid PQC Encryption (`.qenc`, `qaegis.modules.chameleon_fw.stream_crypto`):** Constant-memory 64 KiB chunked streaming AEAD (`QAEGIS\x01\x00` format) wrapping a random 256-bit DEK for 1..N recipients using `X25519 + ML-KEM-768` + HKDF-SHA384, with per-chunk XOR nonces, final-chunk truncation-proof AAD binding, and ML-DSA-65 / SLH-DSA signed headers via `qaegis encrypt --stream --recipient ...`, `qaegis decrypt`, and `QAegisClient.encrypt_file_stream` / `decrypt_file_stream`.
+- **Signed Key Revocation Lists (CRL) & Expiry (`qaegis.core.identity`):** Added `SignedRevocationList`, `RevokedKeyRecord`, `RevocationReason`, `expires_at_utc`, `IdentityManager.revoke_key()` (automatically rotating compromised active keys before signing the CRL), SQLite Migration v3 (`revoked_keys`), `qaegis revoke-key`, `QAegisClient.revoke_key`, and full CRL enforcement across `verify_reality_stamp`, `verify_artifact_file`, `verify_file_dsse`, and `ChameleonCryptoEngine.decrypt`.
+- **in-toto DSSE + SLSA v1.0 Supply-Chain Provenance (`qaegis.modules.reality_stamp.signer`):** Added canonical DSSE Pre-Authentication Encoding (`dsse_pae`), `DsseEnvelope`, `sign_file_dsse`, and `verify_file_dsse` with `qaegis sign-file --format dsse` and automatic DSSE detection in `qaegis verify-file`.
+- **Advanced QAOA Optimization (`qaegis.modules.quantum_dreamer`):** Added CVaR-QAOA (`cvar_alpha`), Goemans-Williamson-style Warm-Start QAOA (`warm_start`), automatic hybrid Tabu + QAOA `SubQuboDecomposer` for large graphs (`num_variables > max_direct_qubits`), `convergence_history` tracking, and SQLite Migration v4 (`qaoa_param_cache`) parameter transfer across runs.
+- **Dashboard Enterprise Security & UX (`qaegis.dashboard`):** Added native HTTPS/TLS (`--tls-cert`, `--tls-key`, `--tls-self-signed`), Viewer (read-only, `403` on writes) vs Operator RBAC (`--viewer-token`), `GET /openapi.json` (OpenAPI 3.1.0), `GET /api/fleet`, `POST /api/identity/revoke`, rolling 60-sample inline SVG telemetry sparklines, binary file upload on Tab 4, and **Tab 9 (`Fleet Mesh & CRL`)**.
+- **Edge Resilience & Cloud-Native Deployment:** Added bounded store-and-forward offline buffering with automatic FIFO reconnect flush in `AsyncMqttBridge`, `normalize_ros2_perception_payload` in `Ros2Bridge`, `swtpm` TCTI support in `TPM2Sealer`, full-stack `deploy/docker/docker-compose.yml` (Q-Aegis + Prometheus + Grafana + Mosquitto), hardened Kubernetes Helm chart (`deploy/helm/qaegis/`), and automated `.github/workflows/release.yml` publishing wheels, sdists, CycloneDX CBOMs, and `SHA256SUMS.txt`.
+
 ## [0.7.0] - 2026-11-26
 
 ### Added

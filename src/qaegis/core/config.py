@@ -72,6 +72,9 @@ class DashboardConfig(BaseModel):
     host: str = "127.0.0.1"
     port: int = Field(default=8080, ge=0, le=65535)
     auth_token: str | None = None
+    viewer_token: str | None = None
+    tls_cert_path: str | None = None
+    tls_key_path: str | None = None
     sse_heartbeat_s: float = Field(default=10.0, gt=0.0, le=120.0)
     event_history_limit: int = Field(default=250, ge=10, le=5000)
 
@@ -134,6 +137,10 @@ class QuantumDreamerConfig(BaseModel):
     zne_scale_factors: list[int] = Field(default_factory=lambda: [1, 3, 5])
     zne_extrapolation: Literal["linear", "richardson", "exponential"] = "richardson"
     max_qpu_seconds_per_night: float = Field(default=300.0, gt=0.0)
+    cvar_alpha: float = Field(default=1.0, gt=0.0, le=1.0)
+    warm_start: bool = False
+    max_direct_qubits: int = Field(default=10, ge=4, le=20)
+    subproblem_size: int = Field(default=6, ge=3, le=12)
 
     @model_validator(mode="after")
     def _validate_zne_scale_factors(self) -> QuantumDreamerConfig:
