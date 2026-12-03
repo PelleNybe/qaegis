@@ -8,7 +8,7 @@ import logging as _logging
 # which otherwise pollutes JSON stdout commands (`qaegis cbom`) and closed pytest capture streams.
 _logging.getLogger("oqs.oqs").disabled = True
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 
 def __getattr__(name: str) -> object:

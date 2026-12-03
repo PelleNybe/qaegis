@@ -301,6 +301,8 @@ def decrypt_file_stream(
             raise ValueError(f"Sender key '{header.sender_key_id}' has been revoked")
 
         if expected_sender is not None:
+            if expected_sender.is_expired():
+                raise ValueError(f"Sender key '{expected_sender.key_id}' has expired")
             allowed_pubs = (
                 base64.b64decode(expected_sender.primary_sig_public_b64),
                 base64.b64decode(expected_sender.fallback_sig_public_b64),
@@ -312,6 +314,8 @@ def decrypt_file_stream(
             kr_entry = expected_sender_keyring.get_by_key_id(header.sender_key_id)
             if kr_entry is None:
                 raise ValueError(f"Sender key_id '{header.sender_key_id}' not in TrustKeyring")
+            if kr_entry.is_expired():
+                raise ValueError(f"Sender key '{kr_entry.key_id}' has expired")
             allowed_kr = (
                 base64.b64decode(kr_entry.primary_sig_public_b64),
                 base64.b64decode(kr_entry.fallback_sig_public_b64),

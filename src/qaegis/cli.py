@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
+import os
 import platform
 import signal
 import sys
+import tarfile
+import tempfile
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -159,6 +163,10 @@ def init_identity_cmd(
         bool,
         typer.Option("--rotate", help="Rotate existing device PQC keys."),
     ] = False,
+    ttl_days: Annotated[
+        int | None,
+        typer.Option("--ttl-days", min=1, help="Optional key validity lifetime in days."),
+    ] = None,
 ) -> None:
     """Generate or rotate the node's NIST PQC (ML-DSA / SLH-DSA / ML-KEM) + X25519 identity."""
     cfg = load_config(config_file)
@@ -166,13 +174,20 @@ def init_identity_cmd(
     cfg.ensure_directories()
 
     mgr = IdentityManager(keys_dir=cfg.keys_dir, node_id=cfg.node_id, config=cfg.identity)
-    identity = mgr.rotate() if rotate else mgr.load_or_create()
+    if rotate:
+        identity = mgr.rotate(ttl_days=ttl_days)
+    elif mgr.secret_path.is_file():
+        identity = mgr.load()
+    else:
+        identity = mgr.generate(ttl_days=ttl_days)
     bundle = identity.public_bundle()
 
     table = Table(title=f"Q-Aegis Device Identity ({bundle.node_id})")
     table.add_column("Property", style="cyan")
     table.add_column("Value", style="green")
     table.add_row("Key ID", bundle.key_id)
+    if bundle.expires_at_utc is not None:
+        table.add_row("Expires At (UTC)", bundle.expires_at_utc.isoformat())
     table.add_row(
         "Primary Signature", f"{bundle.primary_sig_alg} ({bundle.primary_sig_fingerprint[:16]}...)"
     )
@@ -252,6 +267,10 @@ def rotate_keys_cmd(
             help="Delete unsealed secret JSON after sealing rotated keys.",
         ),
     ] = False,
+    ttl_days: Annotated[
+        int | None,
+        typer.Option("--ttl-days", min=1, help="Optional validity lifetime in days for new key."),
+    ] = None,
     config_file: Annotated[
         Path | None,
         typer.Option("--config", "-c", help="Optional YAML configuration file."),
@@ -281,6 +300,7 @@ def rotate_keys_cmd(
         sealer=sealer,
         metrics=metrics,
         remove_plaintext_secret=remove_plaintext,
+        ttl_days=ttl_days,
     )
     bundle = new_id.public_bundle()
 
@@ -368,6 +388,13 @@ def doctor_cmd(
         Path | None,
         typer.Option("--config", "-c", help="Optional YAML configuration file."),
     ] = None,
+    deep: Annotated[
+        bool,
+        typer.Option(
+            "--deep",
+            help="Run production pre-flight checks (perms, expiry, PQC sign/stream).",
+        ),
+    ] = False,
 ) -> None:
     """Run health diagnostics on PQC algorithms, storage integrity, and quantum simulators."""
     cfg = load_config(config_file)
@@ -444,9 +471,194 @@ def doctor_cmd(
         slot_summary = "not installed"
     table.add_row("PKCS#11 HSM / SoftHSM2", slot_summary)
 
+    deep_ok = True
+    if deep:
+        from qaegis.modules.chameleon_fw.stream_crypto import (
+            decrypt_file_stream,
+            encrypt_file_stream,
+        )
+
+        # 1. Key file permissions & active key expiry
+        perm_ok = True
+        expiry_ok = True
+        if mgr.secret_path.is_file():
+            mode = mgr.secret_path.stat().st_mode & 0o777
+            perm_ok = (mode & 0o077) == 0
+            active_id = mgr.load()
+            expiry_ok = not active_id.is_expired()
+        table.add_row("Deep: Secret Key Permissions (0o600)", str(perm_ok))
+        table.add_row("Deep: Active Key Not Expired", str(expiry_ok))
+
+        # 2. Ephemeral PQC sign/verify + .qenc streaming round-trip
+        pqc_rt_ok = False
+        try:
+            with tempfile.TemporaryDirectory(prefix="qaegis-doctor-") as td:
+                td_path = Path(td)
+                ephem = IdentityManager(td_path / "k", "doctor-ephem").generate()
+                alg, sig = ephem.sign(b"qaegis-doctor-preflight")
+                sig_ok = ephem.verify(
+                    b"qaegis-doctor-preflight", sig, ephem.primary_sig_public, alg
+                )
+                src_p = td_path / "in.bin"
+                enc_p = td_path / "in.qenc"
+                dec_p = td_path / "out.bin"
+                src_p.write_bytes(b"qaegis-preflight-stream-check" * 64)
+                encrypt_file_stream(src_p, enc_p, ephem, [ephem.public_bundle()])
+                decrypt_file_stream(enc_p, dec_p, ephem, expected_sender=ephem.public_bundle())
+                pqc_rt_ok = sig_ok and dec_p.read_bytes() == src_p.read_bytes()
+        except Exception:
+            pqc_rt_ok = False
+        table.add_row("Deep: Ephemeral PQC Sign & .qenc Stream", str(pqc_rt_ok))
+        deep_ok = perm_ok and expiry_ok and pqc_rt_ok
+
     console.print(table)
-    if not (audit_ok and dream_ok and policy_ok):
+    if not (audit_ok and dream_ok and policy_ok and deep_ok):
         raise typer.Exit(code=1)
+
+
+@app.command("backup")
+def backup_cmd(
+    output_file: Annotated[
+        Path,
+        typer.Option("--output", "-o", help="Destination .tar.gz backup archive path."),
+    ],
+    include_keys: Annotated[
+        bool,
+        typer.Option(
+            "--include-keys",
+            help="Include keys directory (sets archive permissions to 0o600).",
+        ),
+    ] = False,
+    config_file: Annotated[
+        Path | None,
+        typer.Option("--config", "-c", help="Optional YAML configuration file."),
+    ] = None,
+) -> None:
+    """Create a verified online SQLite WAL backup archive with SHA-256 manifest."""
+    cfg = load_config(config_file)
+    cfg.ensure_directories()
+
+    async def _snap(target_db: Path) -> None:
+        async with StorageEngine(cfg.db_path) as store:
+            await store.wal_checkpoint_truncate()
+            await store.backup_to_path(target_db)
+
+    output_file.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="qaegis-backup-") as td:
+        stage = Path(td)
+        db_snap = stage / "qaegis.db"
+        asyncio.run(_snap(db_snap))
+
+        entries: dict[str, str] = {}
+        files_to_pack: list[tuple[str, Path]] = [("qaegis.db", db_snap)]
+        entries["qaegis.db"] = hashlib.sha256(db_snap.read_bytes()).hexdigest()
+
+        if include_keys and cfg.keys_dir.is_dir():
+            for item in sorted(cfg.keys_dir.iterdir()):
+                if item.is_file():
+                    arc_name = f"keys/{item.name}"
+                    files_to_pack.append((arc_name, item))
+                    entries[arc_name] = hashlib.sha256(item.read_bytes()).hexdigest()
+
+        manifest = {
+            "version": __version__,
+            "node_id": cfg.node_id,
+            "include_keys": include_keys,
+            "files": entries,
+        }
+        manifest_path = stage / "manifest.json"
+        manifest_path.write_bytes(
+            orjson.dumps(manifest, option=orjson.OPT_INDENT_2 | orjson.OPT_SORT_KEYS)
+        )
+        files_to_pack.append(("manifest.json", manifest_path))
+
+        with tarfile.open(output_file, "w:gz") as tf:
+            for arc_name, src_path in files_to_pack:
+                tf.add(src_path, arcname=arc_name)
+
+    if include_keys:
+        os.chmod(output_file, 0o600)
+    console.print(
+        f"[bold green]Backup written:[/bold green] {output_file} "
+        f"({len(entries)} file(s), keys_included={include_keys})"
+    )
+
+
+@app.command("restore")
+def restore_cmd(
+    archive_file: Annotated[
+        Path,
+        typer.Argument(exists=True, readable=True, help="Path to a Q-Aegis .tar.gz backup."),
+    ],
+    config_file: Annotated[
+        Path | None,
+        typer.Option("--config", "-c", help="Optional YAML configuration file."),
+    ] = None,
+) -> None:
+    """Verify SHA-256 manifest, restore SQLite DB (and optional keys), and verify audit chain."""
+    cfg = load_config(config_file)
+    cfg.ensure_directories()
+
+    with tempfile.TemporaryDirectory(prefix="qaegis-restore-") as td:
+        stage = Path(td)
+        with tarfile.open(archive_file, "r:gz") as tf:
+            for member in tf.getmembers():
+                if member.name.startswith("/") or ".." in Path(member.name).parts:
+                    console.print(f"[red]Unsafe archive member rejected: {member.name}[/red]")
+                    raise typer.Exit(code=1)
+            tf.extractall(stage, filter="data")
+
+        manifest_path = stage / "manifest.json"
+        if not manifest_path.is_file():
+            console.print("[red]Backup archive is missing manifest.json[/red]")
+            raise typer.Exit(code=1)
+        manifest = orjson.loads(manifest_path.read_bytes())
+        expected_files: dict[str, str] = manifest.get("files", {})
+
+        for rel_name, expected_sha in expected_files.items():
+            extracted = stage / rel_name
+            if not extracted.is_file():
+                console.print(f"[red]Backup archive missing declared file: {rel_name}[/red]")
+                raise typer.Exit(code=1)
+            actual_sha = hashlib.sha256(extracted.read_bytes()).hexdigest()
+            if actual_sha != expected_sha:
+                console.print(f"[red]SHA-256 checksum mismatch for {rel_name}[/red]")
+                raise typer.Exit(code=1)
+
+        restored_db = stage / "qaegis.db"
+        if not restored_db.is_file():
+            console.print("[red]Backup archive missing qaegis.db[/red]")
+            raise typer.Exit(code=1)
+        cfg.db_path.parent.mkdir(parents=True, exist_ok=True)
+        cfg.db_path.write_bytes(restored_db.read_bytes())
+
+        keys_stage = stage / "keys"
+        restored_keys = 0
+        if keys_stage.is_dir():
+            cfg.keys_dir.mkdir(parents=True, exist_ok=True)
+            os.chmod(cfg.keys_dir, 0o700)
+            for item in sorted(keys_stage.iterdir()):
+                if item.is_file():
+                    dst = cfg.keys_dir / item.name
+                    dst.write_bytes(item.read_bytes())
+                    if item.name.endswith(".secret.json") or item.name == "keyring.json":
+                        os.chmod(dst, 0o600)
+                    else:
+                        os.chmod(dst, 0o644)
+                    restored_keys += 1
+
+    async def _verify_restored() -> tuple[bool, int]:
+        async with StorageEngine(cfg.db_path) as store:
+            return await store.verify_audit_chain()
+
+    audit_ok, audit_count = asyncio.run(_verify_restored())
+    if not audit_ok:
+        console.print("[red]Restored database failed SHA-256 audit hash-chain verification![/red]")
+        raise typer.Exit(code=1)
+    console.print(
+        f"[bold green]Restore verified:[/bold green] {cfg.db_path} "
+        f"(audit_records={audit_count}, restored_keys={restored_keys})"
+    )
 
 
 @app.command("seal-identity")

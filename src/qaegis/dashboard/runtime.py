@@ -300,6 +300,34 @@ class DashboardKernelRuntime:
         self._running = True
         logger.info("dashboard_runtime_started", node_id=self._config.node_id)
 
+    async def get_readiness(self) -> dict[str, Any]:
+        """Verify live readiness of storage, active PQC identity, and runtime loop."""
+        storage_ok = False
+        schema_version = 0
+        try:
+            schema_version = await self._storage.get_schema_version()
+            storage_ok = schema_version >= 1
+        except Exception:
+            storage_ok = False
+
+        identity_ok = (
+            self._identity is not None
+            and not self._identity.is_zeroized
+            and not self._identity.is_expired()
+        )
+        ready = self._running and storage_ok and identity_ok
+        return {
+            "ready": ready,
+            "status": "ready" if ready else "not_ready",
+            "node_id": self._config.node_id,
+            "checks": {
+                "runtime_running": self._running,
+                "storage_ok": storage_ok,
+                "schema_version": schema_version,
+                "identity_active": identity_ok,
+            },
+        }
+
     async def stop(self) -> None:
         """Unsubscribe SSE streams and cleanly shut down owned microkernel components."""
         if not self._running:

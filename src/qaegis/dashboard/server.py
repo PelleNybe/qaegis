@@ -8,6 +8,7 @@ import hmac
 import ipaddress
 import os
 import ssl
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -35,6 +36,12 @@ _SECURITY_HEADERS: tuple[tuple[str, str], ...] = (
     ("X-Frame-Options", "DENY"),
     ("Referrer-Policy", "no-referrer"),
     ("Cache-Control", "no-store"),
+    (
+        "Content-Security-Policy",
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'",
+    ),
+    ("Permissions-Policy", "camera=(), microphone=(), geolocation=()"),
 )
 
 _PUBLIC_PATHS: frozenset[str] = frozenset(
@@ -44,10 +51,35 @@ _PUBLIC_PATHS: frozenset[str] = frozenset(
         "/assets/app.css",
         "/assets/app.js",
         "/healthz",
+        "/readyz",
         "/api/auth-status",
         "/openapi.json",
     }
 )
+
+
+class _ClientRateLimiter:
+    """Lightweight per-client-IP token bucket preventing API flooding and brute-force auth."""
+
+    def __init__(self, rps: float = 30.0, burst: int = 120) -> None:
+        self._rps = max(rps, 0.1)
+        self._burst = float(max(burst, 1))
+        self._buckets: dict[str, tuple[float, float]] = {}
+
+    def allow(self, client_ip: str) -> tuple[bool, float]:
+        """Consume one token for `client_ip`; returns `(allowed, retry_after_s)`."""
+        now = time.monotonic()
+        tokens, last = self._buckets.get(client_ip, (self._burst, now))
+        elapsed = max(0.0, now - last)
+        tokens = min(self._burst, tokens + elapsed * self._rps)
+        if tokens >= 1.0:
+            self._buckets[client_ip] = (tokens - 1.0, now)
+            if len(self._buckets) > 4096:
+                self._buckets.clear()
+            return (True, 0.0)
+        self._buckets[client_ip] = (tokens, now)
+        retry_after = max(0.1, (1.0 - tokens) / self._rps)
+        return (False, retry_after)
 
 
 def generate_self_signed_tls_cert(
@@ -108,6 +140,7 @@ def build_openapi_spec() -> dict[str, Any]:
         },
         "paths": {
             "/healthz": {"get": {"summary": "Liveness probe"}},
+            "/readyz": {"get": {"summary": "Readiness probe (storage, identity, runtime)"}},
             "/api/overview": {
                 "get": {"summary": "Real-time host, microkernel & subsystem telemetry"}
             },
@@ -173,12 +206,15 @@ class DashboardServer:
         viewer_token: str | None = None,
         tls_cert_path: Path | str | None = None,
         tls_key_path: Path | str | None = None,
+        rate_limit_rps: float = 30.0,
+        rate_limit_burst: int = 120,
     ) -> None:
         self._runtime = runtime
         self._host = host if host is not None else runtime.config.dashboard.host
         self._port = port if port is not None else runtime.config.dashboard.port
         self._explicit_token = auth_token
         self._explicit_viewer_token = viewer_token
+        self._rate_limiter = _ClientRateLimiter(rps=rate_limit_rps, burst=rate_limit_burst)
         self._tls_cert_path = (
             Path(tls_cert_path)
             if tls_cert_path is not None
@@ -264,14 +300,24 @@ class DashboardServer:
             sock_addr = server.sockets[0].getsockname()
             self._bound_host = str(sock_addr[0])
             self._bound_port = int(sock_addr[1])
+        auth_enabled = (
+            self._effective_token() is not None or self._effective_viewer_token() is not None
+        )
+        if self._bound_host in ("0.0.0.0", "::") and (not auth_enabled or ssl_ctx is None):  # noqa: S104
+            logger.warning(
+                "dashboard_insecure_public_bind",
+                host=self._bound_host,
+                port=self._bound_port,
+                tls_enabled=ssl_ctx is not None,
+                auth_enabled=auth_enabled,
+                hint="Enable --auth-token and --tls-cert/--tls-key before exposing on 0.0.0.0",
+            )
         logger.info(
             "dashboard_http_server_started",
             host=self._bound_host,
             port=self._bound_port,
             tls_enabled=ssl_ctx is not None,
-            auth_enabled=(
-                self._effective_token() is not None or self._effective_viewer_token() is not None
-            ),
+            auth_enabled=auth_enabled,
         )
         return self.bound_address
 
@@ -340,6 +386,29 @@ class DashboardServer:
                 parsed = urlsplit(target)
                 path = parsed.path or "/"
                 query = {k: v[0] for k, v in parse_qs(parsed.query).items() if v}
+
+                peer = writer.get_extra_info("peername")
+                client_ip = str(peer[0]) if isinstance(peer, tuple) and peer else "unknown"
+                if path not in ("/healthz", "/readyz", "/assets/app.css", "/assets/app.js"):
+                    allowed, retry_after = self._rate_limiter.allow(client_ip)
+                    if not allowed:
+                        await self._send_response(
+                            conn,
+                            writer,
+                            429,
+                            "application/json; charset=utf-8",
+                            _json_bytes(
+                                {
+                                    "error": "Too Many Requests: rate limit exceeded",
+                                    "retry_after_s": round(retry_after, 2),
+                                }
+                            ),
+                            extra_headers=[("Retry-After", str(max(1, int(retry_after + 0.5))))],
+                        )
+                        if conn.our_state is h11.MUST_CLOSE or conn.their_state is h11.MUST_CLOSE:
+                            break
+                        conn.start_next_cycle()
+                        continue
 
                 auth_status, auth_err = self._authorize(method, path, headers, query)
                 if auth_status != 200:
@@ -466,12 +535,19 @@ class DashboardServer:
         content_type: str,
         body: bytes,
         close: bool = False,
+        extra_headers: list[tuple[str, str]] | None = None,
     ) -> None:
         resp_headers: list[tuple[str, str]] = [
             ("Content-Type", content_type),
             ("Content-Length", str(len(body))),
             *_SECURITY_HEADERS,
         ]
+        if self.tls_enabled:
+            resp_headers.append(
+                ("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+            )
+        if extra_headers:
+            resp_headers.extend(extra_headers)
         if close:
             resp_headers.append(("Connection", "close"))
         raw_head = conn.send(h11.Response(status_code=status, headers=resp_headers))
@@ -506,8 +582,19 @@ class DashboardServer:
             await writer.drain()
 
             while not self._shutdown_event.is_set():
-                try:
-                    msg = await asyncio.wait_for(queue.get(), timeout=heartbeat_s)
+                get_task = asyncio.create_task(queue.get())
+                stop_task = asyncio.create_task(self._shutdown_event.wait())
+                done, pending = await asyncio.wait(
+                    {get_task, stop_task},
+                    timeout=heartbeat_s,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                for p in pending:
+                    p.cancel()
+                if stop_task in done:
+                    break
+                if get_task in done:
+                    msg = get_task.result()
                     ev_name = str(msg.get("type", "message")).encode("ascii")
                     frame = (
                         b"event: "
@@ -516,7 +603,7 @@ class DashboardServer:
                         + _json_bytes(msg.get("data", {}))
                         + b"\n\n"
                     )
-                except TimeoutError:
+                else:
                     snap = await self._runtime.get_overview()
                     frame = b"event: overview\ndata: " + _json_bytes(snap) + b"\n\n"
                 writer.write(conn.send(h11.Data(data=frame)))
@@ -552,6 +639,16 @@ class DashboardServer:
                     200,
                     "application/json; charset=utf-8",
                     _json_bytes({"status": "ok", "node_id": self._runtime.config.node_id}),
+                )
+            if method == "GET" and path == "/readyz":
+                readiness = await self._runtime.get_readiness()
+                ready_ok = bool(readiness.get("ready")) and not self._shutdown_event.is_set()
+                readiness["ready"] = ready_ok
+                readiness["status"] = "ready" if ready_ok else "not_ready"
+                return (
+                    200 if ready_ok else 503,
+                    "application/json; charset=utf-8",
+                    _json_bytes(readiness),
                 )
             if method == "GET" and path == "/api/auth-status":
                 return (

@@ -289,6 +289,8 @@ class CryptoAgilityEngine:
                         f"Sender key ID '{envelope.sender_key_id}' not found in trusted keyring"
                     )
             if sender_bundle is not None:
+                if sender_bundle.is_expired():
+                    raise ValueError(f"Sender key '{sender_bundle.key_id}' has expired")
                 allowed_pubs = (
                     base64.b64decode(sender_bundle.primary_sig_public_b64),
                     base64.b64decode(sender_bundle.fallback_sig_public_b64),

@@ -492,6 +492,11 @@
       : `<div class="matrix-row"><span>Local Node</span><strong>${esc(fl.local_node_id)} (0 remote peers witnessed yet)</strong></div>`;
 
     const entries = fl.crl && fl.crl.entries ? fl.crl.entries : [];
+    state.lastCrl = fl.crl || null;
+    const revInput = document.getElementById("revokeKeyIdInput");
+    if (revInput && !revInput.value && state.overview && state.overview.identity) {
+      revInput.value = state.overview.identity.key_id || "";
+    }
     document.getElementById("fleetCrlBox").innerHTML = entries.length
       ? entries
           .map(
@@ -1121,7 +1126,70 @@
     });
 
     document.getElementById("refreshAuditBtn").addEventListener("click", loadAuditLedger);
+    document.getElementById("exportAuditBtn")?.addEventListener("click", async () => {
+      try {
+        const res = await api("/api/audit?limit=250");
+        const blob = new Blob([JSON.stringify(res, null, 2)], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `qaegis-audit-${new Date().toISOString().slice(0, 10)}.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+        toast("Audit ledger exported as JSON");
+      } catch (err) {
+        toast(err.message, true);
+      }
+    });
     document.getElementById("refreshFleetBtn")?.addEventListener("click", loadFleetTab);
+    document.getElementById("downloadCrlBtn")?.addEventListener("click", async () => {
+      try {
+        const fl = await api("/api/fleet");
+        if (!fl.crl) {
+          toast("No signed CRL published yet (0 revoked keys)", true);
+          return;
+        }
+        const blob = new Blob([JSON.stringify(fl.crl, null, 2)], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `${fl.local_node_id || "qaegis"}.crl.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+        toast("Signed CRL downloaded");
+      } catch (err) {
+        toast(err.message, true);
+      }
+    });
+    document.getElementById("revokeKeyForm")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const keyId = (document.getElementById("revokeKeyIdInput").value || "").trim();
+      const reason = document.getElementById("revokeReasonSelect").value;
+      if (!keyId) {
+        toast("Key ID is required", true);
+        return;
+      }
+      if (!window.confirm(`Cryptographically revoke key "${keyId}" (${reason})?`)) {
+        return;
+      }
+      try {
+        const res = await api("/api/identity/revoke", {
+          method: "POST",
+          body: JSON.stringify({ key_id: keyId, reason }),
+        });
+        document.getElementById("revokeKeyResult").innerHTML = `
+          <div class="matrix-list">
+            <div class="matrix-row"><span>Revoked Key</span><strong>${esc(keyId)} (${esc(reason)})</strong></div>
+            <div class="matrix-row"><span>CRL Entries</span><strong>${(res.crl && res.crl.entries ? res.crl.entries.length : 1)}</strong></div>
+            <div class="matrix-row"><span>Active Key Now</span><strong>${esc(res.active_bundle ? res.active_bundle.key_id : "rotated")}</strong></div>
+          </div>`;
+        toast(`Key ${keyId} revoked and signed CRL published`);
+        await refreshAll();
+        await loadFleetTab();
+      } catch (err) {
+        toast(err.message, true);
+      }
+    });
     document.getElementById("loadMetricsBtn").addEventListener("click", async () => {
       const txt = await api("/api/metrics/raw");
       document.getElementById("prometheusOutput").textContent = txt;

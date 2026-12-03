@@ -64,14 +64,14 @@ spec:
           readinessProbe:
             {{- if .Values.dashboard.enabled }}
             httpGet:
-              path: /healthz
+              path: /readyz
               port: dashboard
               scheme: {{ ternary "HTTPS" "HTTP" .Values.dashboard.tls.enabled }}
             initialDelaySeconds: 10
             periodSeconds: 15
             {{- else }}
             exec:
-              command: ["qaegis", "doctor"]
+              command: ["qaegis", "doctor", "--deep"]
             initialDelaySeconds: 10
             periodSeconds: 15
             {{- end }}
@@ -88,6 +88,8 @@ spec:
               mountPath: /var/lib/qaegis/data
             - name: keys
               mountPath: /var/lib/qaegis/keys
+            - name: tmp
+              mountPath: /tmp
             {{- if and .Values.dashboard.tls.enabled .Values.dashboard.tls.secretName }}
             - name: tls
               mountPath: /etc/qaegis/tls
@@ -111,6 +113,9 @@ spec:
           {{- else }}
           emptyDir: {}
           {{- end }}
+        - name: tmp
+          emptyDir:
+            sizeLimit: 128Mi
         {{- if and .Values.dashboard.tls.enabled .Values.dashboard.tls.secretName }}
         - name: tls
           secret:

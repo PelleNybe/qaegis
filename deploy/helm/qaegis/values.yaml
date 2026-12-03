@@ -2,7 +2,7 @@ replicaCount: 1
 
 image:
   repository: ghcr.io/pellenybe/qaegis
-  tag: "1.0.0"
+  tag: "1.1.0"
   pullPolicy: IfNotPresent
 
 nodeId: "qaegis-k8s-01"
@@ -63,10 +63,18 @@ podSecurityContext:
 
 securityContext:
   allowPrivilegeEscalation: false
-  readOnlyRootFilesystem: false
+  readOnlyRootFilesystem: true
   capabilities:
     drop:
       - ALL
+
+networkPolicy:
+  enabled: true
+  allowIngressFromNamespaces: []
+
+podDisruptionBudget:
+  enabled: false
+  minAvailable: 1
 
 configYaml: |
   node_id: qaegis-k8s-01

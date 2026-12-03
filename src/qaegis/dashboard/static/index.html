@@ -14,7 +14,7 @@
         <div class="brand-mark">Q</div>
         <div>
           <div class="brand-title">Q-AEGIS</div>
-          <div class="brand-sub" id="sidebarVersion">Mission Control v1.0.0</div>
+          <div class="brand-sub" id="sidebarVersion">Mission Control v1.1.0</div>
         </div>
       </div>
 
@@ -805,7 +805,10 @@
                 <h2>Tamper-Evident SHA-256 Hash-Chained Audit Ledger</h2>
                 <span class="card-sub" id="auditChainBanner">Verifying SQLite WAL hash chain...</span>
               </div>
-              <button class="btn btn-sm btn-outline" id="refreshAuditBtn">Verify &amp; Refresh Ledger</button>
+              <div style="display:flex;gap:0.5rem;align-items:center;">
+                <button class="btn btn-sm btn-outline" id="exportAuditBtn">Export Audit JSON</button>
+                <button class="btn btn-sm btn-outline" id="refreshAuditBtn">Verify &amp; Refresh Ledger</button>
+              </div>
             </div>
             <div class="table-wrap">
               <table class="data-table" id="auditLedgerTable">
@@ -842,6 +845,7 @@
             </div>
             <div style="display:flex;gap:0.5rem;align-items:center;">
               <a class="btn btn-outline" href="/openapi.json" target="_blank" rel="noopener noreferrer">OpenAPI 3.1 Spec</a>
+              <button class="btn btn-outline" id="downloadCrlBtn">Download Signed CRL</button>
               <button class="btn btn-primary" id="refreshFleetBtn">Refresh Fleet State</button>
             </div>
           </div>
@@ -853,6 +857,33 @@
             <div class="card">
               <div class="card-header"><h2>Signed Key Revocation List (CRL)</h2></div>
               <div id="fleetCrlBox" class="matrix-list"></div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-header">
+              <h2>Revoke Compromised or Retired PQC Key</h2>
+              <span class="card-sub">Revoking the active key automatically rotates to v+1 and signs a new ML-DSA-65 CRL</span>
+            </div>
+            <form id="revokeKeyForm" class="form-grid">
+              <div class="form-row two-inputs">
+                <div>
+                  <label>Target Key ID (leave active or paste historical key_id)</label>
+                  <input type="text" id="revokeKeyIdInput" class="input" placeholder="kid-v1-..." required />
+                </div>
+                <div>
+                  <label>Revocation Reason</label>
+                  <select id="revokeReasonSelect" class="input">
+                    <option value="compromised">compromised</option>
+                    <option value="superseded">superseded</option>
+                    <option value="retired">retired</option>
+                    <option value="cessation_of_operation">cessation_of_operation</option>
+                  </select>
+                </div>
+              </div>
+              <button type="submit" class="btn btn-danger">Revoke Key &amp; Publish Signed CRL</button>
+            </form>
+            <div id="revokeKeyResult" class="result-box" style="margin-top:0.75rem;">
+              Enter a key ID above to cryptographically revoke it and publish a signed CRL.
             </div>
           </div>
         </section>

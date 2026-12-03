@@ -5,6 +5,15 @@ All notable changes to **Q-Aegis** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-03
+
+### Added — Production Hardening Pack
+- **Enforced Key Expiry (`--ttl-days` & `is_expired()`):** Added optional key validity lifetimes (`ttl_days`) to `IdentityManager.generate()`, `rotate_keys()`, `qaegis init-identity`, and `qaegis rotate-keys`, with automatic expiry enforcement across `verify_reality_stamp`, `verify_artifact_file`, `verify_file_dsse`, `CryptoAgilityEngine.decrypt`, and `decrypt_file_stream`.
+- **Dashboard Enterprise Hardening (`qaegis.dashboard.server`):** Added `Content-Security-Policy`, `Permissions-Policy`, conditional `Strict-Transport-Security` (HSTS), per-client-IP token-bucket rate limiting (`429 Too Many Requests` + `Retry-After`), `GET /readyz` live subsystem readiness probe (`200`/`503`), insecure `0.0.0.0` bind warnings, and immediate SSE connection drain on shutdown.
+- **Interactive Web UI Operations:** Added Tab 9 interactive PQC Key Revocation form (with confirmation dialog and reason selector) + "Download Signed CRL" button, and Tab 8 "Export Audit JSON" button.
+- **SQLite Online Backup, Restore, WAL Maintenance & Deep Diagnostics:** Added `StorageEngine.backup_to_path()`, `wal_checkpoint_truncate()`, `prune_completed_dream_problems()`, `qaegis backup [--include-keys]`, `qaegis restore` (with SHA-256 manifest verification and audit hash-chain check), and `qaegis doctor --deep` non-destructive production pre-flight smoke check.
+- **Hardened Kubernetes & MQTT Production Profiles:** Enabled `readOnlyRootFilesystem: true` with `/tmp` `emptyDir`, `/readyz` readiness probe, `NetworkPolicy`, and `PodDisruptionBudget` in `deploy/helm/qaegis/`, plus TLS 1.3 + password-authenticated `deploy/docker/mosquitto.prod.conf`.
+
 ## [1.0.0] - 2026-12-01
 
 ### Added

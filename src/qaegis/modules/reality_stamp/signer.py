@@ -184,6 +184,9 @@ def verify_reality_stamp(
         if bundle is None:
             fingerprint_ok = False
             keyring_err = f"Key ID '{stamp.key_id}' (v{stamp.key_version}) not found in keyring"
+        elif bundle.is_expired():
+            fingerprint_ok = False
+            keyring_err = f"Signer key '{bundle.key_id}' has expired"
         else:
             allowed_fps = (bundle.primary_sig_fingerprint, bundle.fallback_sig_fingerprint)
             if not any(
@@ -436,6 +439,9 @@ def _verify_artifact_digests(
         if kr_entry is None:
             fp_ok = False
             err_msg = f"Key ID '{bundle.key_id}' not found in TrustKeyring"
+        elif kr_entry.is_expired():
+            fp_ok = False
+            err_msg = f"Signer key '{kr_entry.key_id}' has expired"
         else:
             allowed_fps = (kr_entry.primary_sig_fingerprint, kr_entry.fallback_sig_fingerprint)
             if not any(
@@ -678,6 +684,9 @@ def verify_file_dsse(
         if kr_entry is None:
             fp_ok = False
             err_msg = f"Key ID '{sig_entry.keyid}' not found in TrustKeyring"
+        elif kr_entry.is_expired():
+            fp_ok = False
+            err_msg = f"DSSE signer key '{kr_entry.key_id}' has expired"
         else:
             allowed_fps = (kr_entry.primary_sig_fingerprint, kr_entry.fallback_sig_fingerprint)
             if not any(

@@ -8,7 +8,7 @@ import hmac
 import os
 import tempfile
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
@@ -183,6 +183,16 @@ class PublicIdentityBundle(BaseModel):
     x25519_public_b64: str
     x25519_fingerprint: str
 
+    def is_expired(self, now: datetime | None = None) -> bool:
+        """Return True if this bundle has an `expires_at_utc` in the past."""
+        if self.expires_at_utc is None:
+            return False
+        ref = now if now is not None else datetime.now(UTC)
+        exp = self.expires_at_utc
+        if exp.tzinfo is None:
+            exp = exp.replace(tzinfo=UTC)
+        return ref >= exp
+
 
 class TrustKeyring(BaseModel):
     """Versioned trust keyring retaining historical public keys for zero-downtime verification."""
@@ -303,11 +313,13 @@ class DeviceIdentity:
         kem_secret: bytes,
         x25519_private: X25519PrivateKey,
         key_version: int = 1,
+        expires_at_utc: datetime | None = None,
     ) -> None:
         self.node_id = node_id
         self.key_id = key_id
         self.key_version = key_version
         self.created_at_utc = created_at_utc
+        self.expires_at_utc = expires_at_utc
         self.primary_sig_alg = primary_sig_alg
         self.primary_sig_public = primary_sig_public
         self._primary_sig_secret = bytearray(primary_sig_secret)
@@ -334,6 +346,16 @@ class DeviceIdentity:
     def is_zeroized(self) -> bool:
         """Return True if this identity's private key buffers have been zeroized."""
         return self._zeroized
+
+    def is_expired(self, now: datetime | None = None) -> bool:
+        """Return True if this identity has an `expires_at_utc` in the past."""
+        if self.expires_at_utc is None:
+            return False
+        ref = now if now is not None else datetime.now(UTC)
+        exp = self.expires_at_utc
+        if exp.tzinfo is None:
+            exp = exp.replace(tzinfo=UTC)
+        return ref >= exp
 
     @property
     def x25519_private(self) -> X25519PrivateKey:
@@ -395,6 +417,7 @@ class DeviceIdentity:
             key_version=self.key_version,
             created_at_utc=self.created_at_utc,
             retired_at_utc=retired_at_utc,
+            expires_at_utc=self.expires_at_utc,
             primary_sig_alg=self.primary_sig_alg,
             primary_sig_public_b64=base64.b64encode(self.primary_sig_public).decode("ascii"),
             primary_sig_fingerprint=compute_key_fingerprint(self.primary_sig_public),
@@ -454,8 +477,14 @@ class IdentityManager:
     def keyring_path(self) -> Path:
         return self._keys_dir / self.KEYRING_NAME
 
-    def generate(self, key_version: int = 1) -> DeviceIdentity:
+    def generate(
+        self,
+        key_version: int = 1,
+        ttl_days: int | None = None,
+    ) -> DeviceIdentity:
         """Generate a fresh hybrid PQC + classical device identity using liboqs and X25519."""
+        if ttl_days is not None and ttl_days <= 0:
+            raise ValueError("ttl_days must be a positive integer")
         primary_alg = resolve_oqs_sig_algorithm(self._config.primary_sig_alg)
         fallback_alg = resolve_oqs_sig_algorithm(self._config.fallback_sig_alg)
         kem_alg = resolve_oqs_kem_algorithm(self._config.kem_alg)
@@ -474,11 +503,14 @@ class IdentityManager:
 
         x25519_priv = X25519PrivateKey.generate()
         key_id = f"kid-v{key_version}-{uuid.uuid4().hex[:14]}"
+        now = datetime.now(UTC)
+        expires_at = (now + timedelta(days=ttl_days)) if ttl_days is not None else None
         identity = DeviceIdentity(
             node_id=self._node_id,
             key_id=key_id,
             key_version=key_version,
-            created_at_utc=datetime.now(UTC),
+            created_at_utc=now,
+            expires_at_utc=expires_at,
             primary_sig_alg=primary_alg,
             primary_sig_public=primary_pub,
             primary_sig_secret=primary_sec,
@@ -520,6 +552,9 @@ class IdentityManager:
             "key_id": identity.key_id,
             "key_version": identity.key_version,
             "created_at_utc": identity.created_at_utc.isoformat(),
+            "expires_at_utc": (
+                identity.expires_at_utc.isoformat() if identity.expires_at_utc is not None else None
+            ),
             "primary_sig_alg": identity.primary_sig_alg,
             "primary_sig_public_b64": base64.b64encode(identity.primary_sig_public).decode("ascii"),
             "primary_sig_secret_b64": base64.b64encode(identity.primary_sig_secret).decode("ascii"),
@@ -550,11 +585,14 @@ class IdentityManager:
         x25519_priv = X25519PrivateKey.from_private_bytes(
             base64.b64decode(raw["x25519_private_b64"])
         )
+        raw_exp = raw.get("expires_at_utc")
+        expires_at = datetime.fromisoformat(raw_exp) if raw_exp else None
         return DeviceIdentity(
             node_id=raw["node_id"],
             key_id=raw["key_id"],
             key_version=int(raw.get("key_version", 1)),
             created_at_utc=datetime.fromisoformat(raw["created_at_utc"]),
+            expires_at_utc=expires_at,
             primary_sig_alg=resolve_oqs_sig_algorithm(raw["primary_sig_alg"]),
             primary_sig_public=base64.b64decode(raw["primary_sig_public_b64"]),
             primary_sig_secret=base64.b64decode(raw["primary_sig_secret_b64"]),
@@ -749,6 +787,7 @@ class IdentityManager:
         sealer: HardwareSealer | None = None,
         metrics: QAegisMetrics | None = None,
         remove_plaintext_secret: bool = False,
+        ttl_days: int | None = None,
     ) -> tuple[DeviceIdentity, TrustKeyring]:
         """Perform zero-downtime PQC key rotation while preserving historical verification keys.
 
@@ -784,7 +823,7 @@ class IdentityManager:
             retired_bundle = prev_pub.model_copy(update={"retired_at_utc": datetime.now(UTC)})
             next_version = prev_pub.key_version + 1
 
-        new_identity = self.generate(key_version=next_version)
+        new_identity = self.generate(key_version=next_version, ttl_days=ttl_days)
         keyring = self._register_in_keyring(
             new_identity.public_bundle(),
             retired_previous=retired_bundle,
@@ -808,9 +847,9 @@ class IdentityManager:
         )
         return new_identity, keyring
 
-    def rotate(self) -> DeviceIdentity:
+    def rotate(self, ttl_days: int | None = None) -> DeviceIdentity:
         """Rotate keys and return the newly active DeviceIdentity."""
-        new_identity, _keyring = self.rotate_keys()
+        new_identity, _keyring = self.rotate_keys(ttl_days=ttl_days)
         return new_identity
 
     def generate_cbom(self, identity: DeviceIdentity) -> CBOMRecord:

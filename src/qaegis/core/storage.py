@@ -860,3 +860,43 @@ class StorageEngine:
         gammas = [float(x) for x in orjson.loads(row["gammas_json"])]
         betas = [float(x) for x in orjson.loads(row["betas_json"])]
         return (gammas, betas, float(row["approx_ratio"]))
+
+    async def backup_to_path(self, target_db_path: Path) -> Path:
+        """Create a consistent SQLite online backup under WAL mode without blocking readers."""
+        conn = self._require_conn()
+        target_db_path.parent.mkdir(parents=True, exist_ok=True)
+        async with self._tx_lock, aiosqlite.connect(target_db_path) as dst_conn:
+            await conn.backup(dst_conn)
+            await dst_conn.commit()
+        logger.info("storage_backup_completed", target=str(target_db_path))
+        return target_db_path
+
+    async def wal_checkpoint_truncate(self) -> tuple[int, int, int]:
+        """Flush and truncate the SQLite WAL file; returns `(busy, log_frames, checkpointed)`."""
+        conn = self._require_conn()
+        async with self._tx_lock:
+            cur = await conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            row = await cur.fetchone()
+        if row is None:
+            return (0, 0, 0)
+        return (int(row[0]), int(row[1]), int(row[2]))
+
+    async def prune_completed_dream_problems(self, keep_latest: int = 500) -> int:
+        """Delete oldest COMPLETED/FAILED dream problems beyond `keep_latest` to bound disk use."""
+        if keep_latest < 0:
+            raise ValueError("keep_latest must be >= 0")
+        async with self.transaction() as conn:
+            cur = await conn.execute(
+                """
+                DELETE FROM dream_problems
+                WHERE status IN ('COMPLETED', 'FAILED')
+                  AND problem_id NOT IN (
+                      SELECT problem_id FROM dream_problems
+                      WHERE status IN ('COMPLETED', 'FAILED')
+                      ORDER BY created_at DESC
+                      LIMIT ?
+                  );
+                """,
+                (keep_latest,),
+            )
+            return int(cur.rowcount or 0)
