@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import logging as _logging
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from qaegis.sdk import QAegisClient as QAegisClient
 
 # Prevent liboqs-python from attaching an unconditional StreamHandler(sys.stdout) on import,
 # which otherwise pollutes JSON stdout commands (`qaegis cbom`) and closed pytest capture streams.

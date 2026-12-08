@@ -188,7 +188,8 @@ def calibrate_trex_factors(
         qc.measure(range(num_qubits), range(num_qubits))
         circuits.append(qc)
 
-    tqcs = transpile(circuits, simulator, optimization_level=0)
+    # Avoid Linux os.fork()-after-OpenMP/PyTorch deadlocks on Python 3.11/3.12
+    tqcs = transpile(circuits, simulator, optimization_level=0, num_processes=1)
     result = simulator.run(tqcs, shots=shots_per_twirl, seed_simulator=seed).result()
 
     for t_idx, mask in enumerate(masks):
@@ -233,7 +234,8 @@ def run_twirled_circuit_counts(
         twirled.measure(range(n), range(n))
         circuits.append(twirled)
 
-    tqcs = transpile(circuits, simulator, optimization_level=0)
+    # Avoid Linux os.fork()-after-OpenMP/PyTorch deadlocks on Python 3.11/3.12
+    tqcs = transpile(circuits, simulator, optimization_level=0, num_processes=1)
     result = simulator.run(tqcs, shots=shots_each, seed_simulator=seed + 100).result()
 
     for t_idx, mask in enumerate(masks):

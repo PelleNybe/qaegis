@@ -275,20 +275,21 @@ async def test_lazy_exports_and_sdk_guard_branches(tmp_path: Path) -> None:
     from qaegis.core.identity import TrustKeyring
 
     # PEP 562 lazy exports + AttributeError paths
+    missing_name = "NonExistentSymbol"
     assert qaegis.QAegisClient is QAegisClient
     with pytest.raises(AttributeError):
-        _ = qaegis.NonExistentSymbol  # type: ignore[attr-defined]
+        getattr(qaegis, missing_name)
 
     assert cham_pkg.AdaptiveThreatDetector is not None
     assert cham_pkg.ChameleonFirewallService is not None
     with pytest.raises(AttributeError):
-        _ = cham_pkg.NonExistentSymbol  # type: ignore[attr-defined]
+        getattr(cham_pkg, missing_name)
 
     assert rs_pkg.validate_entropy_batch is not None
     assert rs_pkg.MultiSourceQrng is not None
     assert rs_pkg.RealityStampService is not None
     with pytest.raises(AttributeError):
-        _ = rs_pkg.NonExistentSymbol  # type: ignore[attr-defined]
+        getattr(rs_pkg, missing_name)
 
     # Unstarted SDK guard checks
     unstarted = QAegisClient(tmp_path / "guards")

@@ -109,7 +109,7 @@ async def test_mqtt_bridge_store_and_forward_and_reconnect_flush() -> None:
     assert len(recorder.published) == 3
 
     # Disconnect sets connected=False
-    bridge._on_disconnect(recorder, None, None, None, None)  # type: ignore[arg-type]
+    bridge._on_disconnect(recorder, None, None, None, None)
     assert bridge.is_connected is False
 
     # Verify start() / stop() lifecycle wiring and TLS/auth config construction

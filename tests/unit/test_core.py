@@ -235,7 +235,7 @@ async def test_lifecycle_day_night_transitions(
     assert lifecycle.mode == OperatingMode.DAY
     night_rec = await lifecycle.enter_night_mode(reason="test_trigger")
     assert night_rec.new_mode == OperatingMode.NIGHT
-    assert lifecycle.mode == OperatingMode.NIGHT
+    assert lifecycle.mode.value == OperatingMode.NIGHT.value
     assert len(transitions) == 1
 
     env = await asyncio.wait_for(sub.queue.get(), timeout=2.0)

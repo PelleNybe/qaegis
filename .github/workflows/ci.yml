@@ -12,6 +12,9 @@ permissions:
 jobs:
   lint-type-test:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      QISKIT_PARALLEL: "FALSE"
     strategy:
       matrix:
         python-version: ["3.11", "3.12", "3.13"]

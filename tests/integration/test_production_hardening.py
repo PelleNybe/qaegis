@@ -18,7 +18,8 @@ from qaegis.core.identity import IdentityManager
 from qaegis.core.storage import StorageEngine
 from qaegis.dashboard import DashboardKernelRuntime, DashboardServer
 from qaegis.dashboard.server import generate_self_signed_tls_cert
-from qaegis.modules.chameleon_fw.crypto_agility import CryptoAgilityEngine, ThreatTier
+from qaegis.modules.chameleon_fw.crypto_agility import CryptoAgilityEngine
+from qaegis.modules.chameleon_fw.detector import ThreatTier
 from qaegis.modules.chameleon_fw.stream_crypto import decrypt_file_stream, encrypt_file_stream
 from qaegis.modules.reality_stamp.signer import (
     sign_artifact_file,
