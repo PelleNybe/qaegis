@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import os
 import time
+from collections.abc import Sequence
 from typing import Any
 
 import httpx
 from qiskit import QuantumCircuit
+from qiskit.circuit import ParameterExpression
 
 from qaegis.core.telemetry import get_logger
 from qaegis.modules.quantum_dreamer.solvers import (
@@ -24,6 +26,22 @@ _QISKIT_TO_IONQ_1Q_ALIAS = {"sdg": "si", "tdg": "ti"}
 _SINGLE_QUBIT_ROT = {"rx", "ry", "rz"}
 
 
+def _extract_rotation_angle(op_name: str, params: Sequence[Any]) -> float:
+    """Validate and convert a gate's rotation parameter to a concrete float."""
+    if not params:
+        raise ValueError(f"Gate '{op_name}' is missing its required rotation parameter")
+    raw = params[0]
+    if isinstance(raw, ParameterExpression):
+        raise ValueError(
+            f"Unbound symbolic parameter '{raw}' on gate '{op_name}'; "
+            "bind all circuit parameters before IonQ compilation"
+        )
+    try:
+        return float(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Non-numeric rotation parameter {raw!r} on gate '{op_name}'") from exc
+
+
 def qiskit_to_ionq_circuit(qc: QuantumCircuit) -> dict[str, Any]:
     """Translate a Qiskit QuantumCircuit into an IonQ API v0.3 QIS JSON gate payload."""
     n_qubits = int(qc.num_qubits)
@@ -32,16 +50,16 @@ def qiskit_to_ionq_circuit(qc: QuantumCircuit) -> dict[str, Any]:
 
     for inst in qc.data:
         op_name = str(inst.operation.name).lower()
-        q_indices = [qubit_index[q] for q in inst.qubits]
-        params = [float(p) for p in inst.operation.params]
-
         if op_name in ("measure", "barrier"):
             continue
+
+        q_indices = [qubit_index[q] for q in inst.qubits]
         op_mapped = _QISKIT_TO_IONQ_1Q_ALIAS.get(op_name, op_name)
         if op_mapped in _SINGLE_QUBIT_NO_PARAM:
             gates.append({"gate": op_mapped, "target": q_indices[0]})
         elif op_name in _SINGLE_QUBIT_ROT:
-            gates.append({"gate": op_name, "target": q_indices[0], "rotation": params[0]})
+            angle = _extract_rotation_angle(op_name, inst.operation.params)
+            gates.append({"gate": op_name, "target": q_indices[0], "rotation": angle})
         elif op_name in ("cx", "cnot"):
             gates.append({"gate": "cnot", "control": q_indices[0], "target": q_indices[1]})
         elif op_name == "cz":
@@ -51,9 +69,10 @@ def qiskit_to_ionq_circuit(qc: QuantumCircuit) -> dict[str, Any]:
         elif op_name == "swap":
             gates.append({"gate": "swap", "targets": [q_indices[0], q_indices[1]]})
         elif op_name == "rzz":
+            angle = _extract_rotation_angle(op_name, inst.operation.params)
             # Exact decomposition: RZZ(theta) = CNOT(i, j) -> RZ(theta, j) -> CNOT(i, j)
             gates.append({"gate": "cnot", "control": q_indices[0], "target": q_indices[1]})
-            gates.append({"gate": "rz", "target": q_indices[1], "rotation": params[0]})
+            gates.append({"gate": "rz", "target": q_indices[1], "rotation": angle})
             gates.append({"gate": "cnot", "control": q_indices[0], "target": q_indices[1]})
         else:
             raise ValueError(f"Unsupported Qiskit gate for IonQ QIS compilation: '{op_name}'")

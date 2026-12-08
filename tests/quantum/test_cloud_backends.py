@@ -106,6 +106,39 @@ def test_ionq_gate_compilation_api_v03_and_fallback(monkeypatch: pytest.MonkeyPa
 
 
 @pytest.mark.quantum
+def test_ionq_circuit_rejects_unbound_parameters_and_non_float_unsupported_ops() -> None:
+    """Regression test for Issue #3: check op names first and reject unbound parameters."""
+    from qiskit import QuantumCircuit
+    from qiskit.circuit import Instruction, Parameter
+
+    # 1. Ignored ops (barrier, measure) are skipped cleanly alongside supported gates
+    qc_ok = QuantumCircuit(2, 2)
+    qc_ok.h(0)
+    qc_ok.barrier()
+    qc_ok.cz(0, 1)
+    qc_ok.swap(0, 1)
+    qc_ok.measure([0, 1], [0, 1])
+    compiled = qiskit_to_ionq_circuit(qc_ok)
+    assert compiled["qubits"] == 2
+    assert any(g["gate"] == "swap" for g in compiled["circuit"])
+
+    # 2. Unbound symbolic Parameter raises explicit ValueError (not unhandled TypeError)
+    theta = Parameter("theta")
+    qc_unbound = QuantumCircuit(1)
+    qc_unbound.rx(theta, 0)
+    with pytest.raises(ValueError, match="Unbound symbolic parameter"):
+        qiskit_to_ionq_circuit(qc_unbound)
+
+    # 3. Unsupported gate with non-float params raises intended "Unsupported Qiskit gate" ValueError
+    qc_custom = QuantumCircuit(1)
+    qc_custom.append(
+        Instruction(name="custom_meta", num_qubits=1, num_clbits=0, params=["meta"]), [0]
+    )
+    with pytest.raises(ValueError, match="Unsupported Qiskit gate for IonQ QIS compilation"):
+        qiskit_to_ionq_circuit(qc_custom)
+
+
+@pytest.mark.quantum
 def test_backend_registry_and_cli_dream_braket(tmp_path: Path) -> None:
     reg = get_backend_registry()
     available = reg.available_backends()
