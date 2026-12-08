@@ -2,7 +2,7 @@ replicaCount: 1
 
 image:
   repository: ghcr.io/pellenybe/qaegis
-  tag: "1.1.0"
+  tag: "1.1.1"
   pullPolicy: IfNotPresent
 
 nodeId: "qaegis-k8s-01"

@@ -29,7 +29,7 @@
 <h3>🛡️ Post-Quantum Security Today · 🧠 Deterministic Edge-AI in Milliseconds · ⚛️ Multi-Cloud Quantum Optimization Overnight</h3>
 
 <p>
-  <b>Q-Aegis (<code>v1.1.0</code>)</b> is an open-source, production-hardened platform, CLI toolkit, async Python SDK, and live 9-tab Web Mission-Control GUI uniting <b>NIST FIPS 203 / 204 / 205 Post-Quantum Cryptography</b>, <b>streaming multi-recipient <code>.qenc</code> encryption</b>, <b>signed key revocation (CRL), enforced key expiry &amp; DSSE/SLSA v1.0 provenance</b>, <b>PKCS#11 HSM &amp; TPM 2.0 hardware key sealing</b>, <b>AI-driven adaptive encryption</b>, and <b>CVaR/Warm-Start/Sub-QUBO multi-cloud QAOA</b>—engineered with <b>zero mocks, zero stubs, and zero cloud API keys required to launch</b>.
+  <b>Q-Aegis (<code>v1.1.1</code>)</b> is an open-source, production-hardened platform, CLI toolkit, async Python SDK, and live 9-tab Web Mission-Control GUI uniting <b>NIST FIPS 203 / 204 / 205 Post-Quantum Cryptography</b>, <b>streaming multi-recipient <code>.qenc</code> encryption</b>, <b>signed key revocation (CRL), enforced key expiry &amp; DSSE/SLSA v1.0 provenance</b>, <b>PKCS#11 HSM &amp; TPM 2.0 hardware key sealing</b>, <b>AI-driven adaptive encryption</b>, and <b>CVaR/Warm-Start/Sub-QUBO multi-cloud QAOA</b>—engineered with <b>zero mocks, zero stubs, and zero cloud API keys required to launch</b>.
 </p>
 
 </div>
@@ -402,7 +402,7 @@ Contributions, benchmark reports, and backend plugins are warmly welcomed! Pleas
   title        = {Q-Aegis: Quantum-Secured Autonomous Edge-AI Platform},
   author       = {Pelle and {Corax CoLAB}},
   year         = {2026},
-  version      = {1.1.0},
+  version      = {1.1.1},
   license      = {Apache-2.0},
   url          = {https://github.com/PelleNybe/qaegis}
 }

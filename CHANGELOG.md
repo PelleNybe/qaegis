@@ -5,6 +5,16 @@ All notable changes to **Q-Aegis** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.1] - 2026-12-08
+
+### Fixed
+- **IonQ Circuit Compilation (`qaegis.modules.quantum_dreamer.backends.ionq_backend`, Issue #3):** Moved ignored-operation (`measure`, `barrier`) and gate-support checks ahead of parameter conversion in `qiskit_to_ionq_circuit()`, and added `_extract_rotation_angle()` to explicitly reject unbound Qiskit `Parameter` / `ParameterExpression` objects and non-numeric parameters with a clear `ValueError`.
+- **CI & Automated Release Wheel Build (`.github/workflows/ci.yml`, `.github/workflows/release.yml`):** Installed `wheel` and `setuptools` alongside `build` so `python -m build --no-isolation` succeeds reliably in GitHub Actions, and upgraded `softprops/action-gh-release` to `@v3`.
+- **Docker Multi-Arch Python Base (`deploy/docker/Dockerfile`):** Pinned runtime/builder images to `python:3.14-slim-bookworm` (resolving missing `onnxruntime` cp315 wheels) with a matching Dependabot ignore rule for `>= 3.15` until upstream support lands.
+
+### Changed
+- **Dependency Upgrades (`pyproject.toml`):** Raised minimum floors for `cryptography>=51.0.0`, `pydantic-settings>=2.16.0`, and `qiskit>=2.6.0`.
+
 ## [1.1.0] - 2026-12-03
 
 ### Added — Production Hardening Pack
