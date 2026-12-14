@@ -135,9 +135,12 @@ async def test_dashboard_csp_hsts_readyz_and_rate_limiting(tmp_path: Path) -> No
         assert "permissions-policy" in ready_resp.headers
 
         # Burst of 3 requests allowed, 4th triggers 429 Too Many Requests with Retry-After
-        statuses = [(await client.get("/api/overview")).status_code for _ in range(4)]
-        assert statuses[:3] == [200, 200, 200]
-        assert statuses[3] == 429
+        # Also verify JSON null field type returns 400 (not 500)
+        bad_null = await client.post("/api/reality/qrng", json={"num_bytes": None})
+        assert bad_null.status_code == 400
+        statuses = [(await client.get("/api/overview")).status_code for _ in range(3)]
+        assert statuses[:2] == [200, 200]
+        assert statuses[2] == 429
 
 
 @pytest.mark.integration

@@ -75,6 +75,28 @@ def test_unitary_folding_and_extrapolation_math() -> None:
 
 
 @pytest.mark.quantum
+def test_fold_circuit_unitary_rejects_mid_circuit_measurement_and_reset() -> None:
+    """Regression test for Issue #4: reject mid-circuit measurements and non-unitary reset."""
+    qc_mid = QuantumCircuit(1, 1)
+    qc_mid.h(0)
+    qc_mid.measure(0, 0)
+    qc_mid.h(0)
+    qc_mid.measure(0, 0)
+    with pytest.raises(ValueError, match="Mid-circuit measurement"):
+        fold_circuit_unitary(qc_mid, 1)
+    with pytest.raises(ValueError, match="Mid-circuit measurement"):
+        fold_circuit_unitary(qc_mid, 3)
+
+    qc_reset = QuantumCircuit(1, 1)
+    qc_reset.reset(0)
+    qc_reset.measure(0, 0)
+    with pytest.raises(ValueError, match="Non-unitary operation 'reset'"):
+        fold_circuit_unitary(qc_reset, 1)
+    with pytest.raises(ValueError, match="Non-unitary operation 'reset'"):
+        fold_circuit_unitary(qc_reset, 3)
+
+
+@pytest.mark.quantum
 def test_zne_and_trex_measurably_reduce_noisy_expectation_error() -> None:
     qubo = build_maxcut_qubo(4, [(0, 1, 1.5), (1, 2, 1.5), (2, 3, 1.5), (3, 0, 1.5)])
     ham = qubo_to_ising(qubo)

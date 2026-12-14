@@ -28,14 +28,46 @@ class MitigatedExpectationResult(BaseModel):
     trex_calibration_factors: list[float] = Field(default_factory=list)
 
 
+_NON_UNITARY_OPS: frozenset[str] = frozenset(
+    {"reset", "if_else", "while_loop", "for_loop", "switch_case", "store"}
+)
+
+
 def strip_measurements(qc: QuantumCircuit) -> QuantumCircuit:
-    """Return a copy of `qc` containing only non-measurement unitary instructions."""
+    """Return a copy of `qc` containing only non-measurement unitary instructions.
+
+    Raises `ValueError` if `qc` contains mid-circuit measurements (any operation acting
+    on a qubit after it has been measured) or non-unitary operations such as `reset` or
+    classically conditioned control flow that cannot be inverted for unitary folding.
+    """
     unitary = QuantumCircuit(qc.num_qubits)
     qubit_map = {q: idx for idx, q in enumerate(qc.qubits)}
+    measured_qubits: set[int] = set()
     for inst in qc.data:
-        if str(inst.operation.name).lower() == "measure":
-            continue
+        op_name = str(inst.operation.name).lower()
         q_indices = [qubit_map[q] for q in inst.qubits]
+        if op_name == "measure":
+            measured_qubits.update(q_indices)
+            continue
+        if op_name == "barrier":
+            if not measured_qubits.intersection(q_indices):
+                unitary.append(inst.operation, q_indices)
+            continue
+        if (
+            op_name in _NON_UNITARY_OPS
+            or getattr(inst.operation, "condition", None) is not None
+            or len(inst.clbits) > 0
+        ):
+            raise ValueError(
+                f"Non-unitary operation '{op_name}' is not supported by unitary folding / "
+                "measurement stripping"
+            )
+        remapped = [q for q in q_indices if q in measured_qubits]
+        if remapped:
+            raise ValueError(
+                f"Mid-circuit measurement detected before '{op_name}' on qubit(s) {remapped}; "
+                "unitary folding only supports terminal measurements"
+            )
         unitary.append(inst.operation, q_indices)
     return unitary
 

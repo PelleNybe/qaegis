@@ -688,7 +688,7 @@ class DashboardServer:
                 "application/json; charset=utf-8",
                 _json_bytes({"error": "Configuration validation failed", "details": exc.errors()}),
             )
-        except (ValueError, KeyError, orjson.JSONDecodeError) as exc:
+        except (ValueError, TypeError, KeyError, orjson.JSONDecodeError) as exc:
             return (
                 400,
                 "application/json; charset=utf-8",
