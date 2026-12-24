@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   lint-type-test:
     runs-on: ubuntu-latest
@@ -17,7 +21,7 @@ jobs:
       QISKIT_PARALLEL: "FALSE"
     strategy:
       matrix:
-        python-version: ["3.11", "3.12", "3.13"]
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
 
     steps:
       - name: Checkout repository
@@ -35,7 +39,7 @@ jobs:
 
       - name: Build and install liboqs shared library
         run: |
-          git clone --depth 1 --branch 0.16.0 https://github.com/open-quantum-safe/liboqs.git /tmp/liboqs
+          git clone --depth 1 --branch 0.17.0 https://github.com/open-quantum-safe/liboqs.git /tmp/liboqs
           cmake -S /tmp/liboqs -B /tmp/liboqs/build -GNinja \
             -DBUILD_SHARED_LIBS=ON \
             -DOQS_USE_OPENSSL=ON \
@@ -59,7 +63,7 @@ jobs:
         run: ruff format --check src tests benchmarks
 
       - name: Mypy strict static type check
-        run: mypy --strict src
+        run: mypy --strict src tests benchmarks
 
       - name: Pytest suite with >=92% coverage gate
         run: pytest --cov=qaegis --cov-fail-under=92 --cov-report=term-missing --cov-report=xml

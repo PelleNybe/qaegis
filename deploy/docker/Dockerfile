@@ -2,7 +2,7 @@
 # Stage 1: Compile liboqs shared library cleanly from official Open Quantum Safe source
 FROM python:3.14-slim-bookworm AS liboqs-builder
 
-ARG LIBOQS_VERSION=0.16.0
+ARG LIBOQS_VERSION=0.17.0
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \

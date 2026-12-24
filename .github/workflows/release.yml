@@ -16,10 +16,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Set up Python 3.13
+      - name: Set up Python 3.14
         uses: actions/setup-python@v7
         with:
-          python-version: "3.13"
+          python-version: "3.14"
 
       - name: Install system build dependencies for liboqs, SoftHSM2 & TPM2 tools
         run: |
@@ -28,7 +28,7 @@ jobs:
 
       - name: Build and install liboqs shared library
         run: |
-          git clone --depth 1 --branch 0.16.0 https://github.com/open-quantum-safe/liboqs.git /tmp/liboqs
+          git clone --depth 1 --branch 0.17.0 https://github.com/open-quantum-safe/liboqs.git /tmp/liboqs
           cmake -S /tmp/liboqs -B /tmp/liboqs/build -GNinja \
             -DBUILD_SHARED_LIBS=ON \
             -DOQS_USE_OPENSSL=ON \
@@ -48,7 +48,7 @@ jobs:
           ruff check src tests benchmarks
           ruff check --select S src
           ruff format --check src tests benchmarks
-          mypy --strict src
+          mypy --strict src tests benchmarks
           pytest --cov=qaegis --cov-fail-under=92 -q
 
       - name: Build wheel, sdist, CycloneDX CBOM, and SHA256SUMS

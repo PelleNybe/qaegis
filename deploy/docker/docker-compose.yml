@@ -40,7 +40,7 @@ services:
       - qaegis_mesh
 
   prometheus:
-    image: prom/prometheus:v3.2.1
+    image: prom/prometheus:v3.17.0
     container_name: qaegis-prometheus
     restart: unless-stopped
     command:
@@ -59,7 +59,7 @@ services:
       - qaegis_mesh
 
   grafana:
-    image: grafana/grafana:11.5.2
+    image: grafana/grafana:13.4.1
     container_name: qaegis-grafana
     restart: unless-stopped
     environment:
@@ -79,7 +79,7 @@ services:
       - qaegis_mesh
 
   mosquitto:
-    image: eclipse-mosquitto:2.0.21
+    image: eclipse-mosquitto:2.1.4
     container_name: qaegis-mosquitto
     restart: unless-stopped
     ports:
