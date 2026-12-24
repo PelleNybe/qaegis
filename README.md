@@ -19,7 +19,7 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/PelleNybe/qaegis/ci.yml?label=CI&logo=github)](https://github.com/PelleNybe/qaegis/actions/workflows/ci.yml)
 [![Docs](https://img.shields.io/badge/Docs-GitHub_Pages-0EA5E9?logo=materialformkdocs&logoColor=white)](https://pellenybe.github.io/qaegis/)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
+[![Python 3.11–3.14](https://img.shields.io/badge/Python-3.11--3.14-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![NIST PQC](https://img.shields.io/badge/NIST_PQC-FIPS_203_%7C_204_%7C_205-0F766E)](docs/cryptography-threat-model.md)
 [![Hardware Security](https://img.shields.io/badge/HSM_%7C_TPM_2.0-PKCS%2311_%7C_CurveZMQ-15803D)](docs/manuals/operators-manual.md)
 [![Quantum](https://img.shields.io/badge/Quantum-IBM_%7C_Braket_%7C_IonQ_%7C_ZNE%2FTREX-6929C4)](docs/quantum-backends.md)
@@ -97,7 +97,7 @@ qaegis demo --fast   # Rapid CI / smoke showcase (~8s)
 
 ```text
 ╭────────────────────────────────────────────────────────────────────────╮
-│ Q-Aegis v1.0.0 — Quantum-Secured Autonomous Edge-AI Demo               │
+│ Q-Aegis v1.1.1 — Quantum-Secured Autonomous Edge-AI Demo               │
 │ Executing real NIST PQC (liboqs), ONNX Runtime, Qiskit QAOA & ZNE+TREX │
 ╰────────────────────────────────────────────────────────────────────────╯
 ┏━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
@@ -365,6 +365,7 @@ Measured locally via `.venv/bin/python benchmarks/run_benchmarks.py` ([benchmark
 - [x] **v0.7.0:** **High-Level `QAegisClient` Python SDK, Post-Quantum File Signing & Hybrid Encryption CLI (`sign-file`, `verify-file`, `encrypt`, `decrypt`, `init-config`), Web UI Artifact Signer, Clean `stderr` Telemetry, and 10x Faster CLI Startup.**
 - [x] **v1.0.0:** **Streaming Multi-Recipient `.qenc` Encryption, Signed CRL (`revoke-key`), in-toto DSSE + SLSA v1.0 Provenance, CVaR / Warm-Start / Sub-QUBO QAOA with SQLite Parameter Transfer, HTTPS/TLS + RBAC + OpenAPI 3.1 + 9-Tab Fleet & Sparklines Dashboard, MQTT Store-and-Forward, Docker Compose Stack, Hardened Helm Chart & Automated Release CI.**
 - [x] **v1.1.0:** **Production Hardening Pack — Enforced Key Expiry (`--ttl-days`), Dashboard CSP/HSTS/Per-IP Rate Limiting/`/readyz`/SSE Drain, Interactive Tab 9 Revoke & CRL/Audit Export UI, Online SQLite WAL `backup`/`restore`, `qaegis doctor --deep`, Read-Only RootFS + `NetworkPolicy` Helm Chart & TLS 1.3 Mosquitto Profile.**
+- [x] **v1.1.1+:** **Maintenance, Quantum Safety & Ecosystem Upgrades — Unbound `ParameterExpression` validation in IonQ compilation (#3), mid-circuit measurement & `reset` guards in unitary folding (#4), Linux fork-after-OpenMP deadlock fix in TREX, `liboqs 0.17.0`, CPU-only `PyTorch 2.16`, Python `3.11–3.14` CI matrix, strict repo-wide `mypy`, and Compose stack upgrades (`Prometheus v3.17`, `Grafana 13.4`, `Mosquitto 2.1`).**
 
 ---
 

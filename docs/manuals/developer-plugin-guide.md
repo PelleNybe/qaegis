@@ -175,7 +175,7 @@ class RadarPerceptionPlugin:
 ruff format --check src tests benchmarks
 ruff check src tests benchmarks
 ruff check --select S src
-mypy --strict src
-pytest --cov=qaegis --cov-fail-under=90
+mypy --strict src tests benchmarks
+pytest --cov=qaegis --cov-fail-under=92
 mkdocs build --strict
 ```

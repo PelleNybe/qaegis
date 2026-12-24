@@ -1,6 +1,6 @@
 # Installation Manual: Linux (`x86_64`) & Edge ARM64 (Raspberry Pi 5)
 
-This guide covers clean, reproducible installation of **Q-Aegis `v1.0.0`** on Ubuntu 22.04/24.04 (`x86_64`), Debian 12+, and 64-bit ARM edge hardware such as **Raspberry Pi 5** (Raspberry Pi OS 64-bit / Ubuntu Server ARM64).
+This guide covers clean, reproducible installation of **Q-Aegis `v1.1.1`** on Ubuntu 22.04/24.04 (`x86_64`), Debian 12+, and 64-bit ARM edge hardware such as **Raspberry Pi 5** (Raspberry Pi OS 64-bit / Ubuntu Server ARM64) using Python `3.11–3.14` and `liboqs 0.17.0`.
 
 ---
 
@@ -107,11 +107,11 @@ Expected `qaegis doctor` output confirms:
 
 ## 5. Multi-Arch Docker Build (`linux/amd64` + `linux/arm64`)
 
-To build a hardened non-root container image directly from the repository:
+To build a hardened non-root container image (`python:3.14-slim-bookworm` + `liboqs 0.17.0`) directly from the repository:
 
 ```bash
-docker build -f deploy/docker/Dockerfile -t qaegis:1.0.0 .
-docker run --rm qaegis:1.0.0 doctor
+docker build -f deploy/docker/Dockerfile -t qaegis:1.1.1 .
+docker run --rm qaegis:1.1.1 doctor --deep
 ```
 
 For cross-platform builds using Docker Buildx:
@@ -120,20 +120,22 @@ For cross-platform builds using Docker Buildx:
 docker buildx build \
   --platform linux/amd64,linux/arm64 \
   -f deploy/docker/Dockerfile \
-  -t ghcr.io/pellenybe/qaegis:1.0.0 .
+  -t ghcr.io/pellenybe/qaegis:1.1.1 .
 ```
 
 ---
 
 ## 6. Full-Stack Docker Compose & Kubernetes Helm Deployment
 
-Launch Q-Aegis together with Prometheus, Grafana (auto-provisioned dashboards), and Eclipse Mosquitto MQTT:
+Launch Q-Aegis together with Prometheus (`v3.17.0`), Grafana (`13.4.1`, auto-provisioned dashboards), and Eclipse Mosquitto (`2.1.4`):
 
 ```bash
 docker compose -f deploy/docker/docker-compose.yml up --build -d
 ```
 
-Or deploy onto Kubernetes using the hardened non-root Helm chart (`deploy/helm/qaegis/`):
+For production MQTT deployments with TLS 1.3 and password authentication, mount `deploy/docker/mosquitto.prod.conf` instead of the local development `mosquitto.conf`.
+
+Or deploy onto Kubernetes using the hardened non-root Helm chart (`deploy/helm/qaegis/`, featuring `readOnlyRootFilesystem: true`, `/readyz` readiness probes, `NetworkPolicy`, and optional `PodDisruptionBudget`):
 
 ```bash
 helm upgrade --install qaegis ./deploy/helm/qaegis \

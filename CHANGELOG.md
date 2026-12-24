@@ -5,6 +5,17 @@ All notable changes to **Q-Aegis** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **Unitary Folding & Mid-Circuit Measurement Safety (`qaegis.modules.quantum_dreamer.mitigation`, Issue #4):** `strip_measurements()` now tracks measured qubits and explicitly rejects mid-circuit measurements and non-unitary/control-flow operations (`reset`, `if_else`, `while_loop`, etc.) with `ValueError` before any folding or `inverse()` call.
+- **Linux TREX `fork()`-after-OpenMP Deadlock (`qaegis.modules.quantum_dreamer.mitigation`):** Passed `num_processes=1` to batch `transpile()` calls and set `QISKIT_PARALLEL=FALSE` in CI to eliminate Python 3.11/3.12 fork deadlocks with PyTorch/ONNX/Aer threads.
+- **Dashboard API JSON `null` Handling & PEP 562 Typing (`qaegis.dashboard.server`, `qaegis.__init__`):** Return `400 Bad Request` on `TypeError` for malformed/null JSON payload fields and added `TYPE_CHECKING` export for `from qaegis import QAegisClient`.
+
+### Changed
+- **Dependency & Toolchain Upgrades:** Upgraded 33 compatible packages including CPU-only `torch 2.16.0+cpu`, `amazon-braket-sdk>=1.129.0`, `onnx>=1.24.0`, `prometheus-client>=0.27.0`, `PyYAML>=6.0.5`, `qiskit-ibm-runtime>=0.53.0`, `scikit-learn>=1.10.0`, `typer>=0.29.0`, `mypy>=2.5.0`, `ruff>=0.17.0`, and `mkdocs-material>=9.8.0` with zero dependency conflicts (`pip check`).
+- **System, CI, Dependabot & Compose Stack:** Upgraded `liboqs` to `0.17.0` across CI, Release, Dockerfile, and installation docs; expanded CI matrix to Python `3.11–3.14` with repo-wide `mypy --strict src tests benchmarks` and workflow `concurrency`/`timeout-minutes`; added `docker-compose` ecosystem to `.github/dependabot.yml`; upgraded Compose services to `prom/prometheus:v3.17.0`, `grafana/grafana:13.4.1`, and `eclipse-mosquitto:2.1.4`.
+
 ## [1.1.1] - 2026-12-08
 
 ### Fixed

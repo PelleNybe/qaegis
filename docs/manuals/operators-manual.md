@@ -1,6 +1,6 @@
 # Operator's Manual
 
-This manual guides site reliability engineers, DevSecOps teams, and field operators through deploying, securing, monitoring, and operating **Q-Aegis `v1.0.0`** in production.
+This manual guides site reliability engineers, DevSecOps teams, and field operators through deploying, securing, monitoring, and operating **Q-Aegis `v1.1.1`** in production.
 
 ---
 
@@ -137,9 +137,21 @@ Import `deploy/grafana/qaegis-dashboard.json` into Grafana v10+ and load `deploy
 ## 6. Incident Response Procedures
 
 ### Suspected Database or Audit Chain Tampering
-Run `qaegis doctor --config /etc/qaegis/qaegis.yaml`. If `Audit Hash Chain Valid`, `Dream Queue Integrity`, or `Policy Snapshots Integrity` reports `False`, isolate the node from the network, preserve `/var/lib/qaegis/data/qaegis.db*` (`-wal` and `-shm` included) for forensics, and verify exported Reality Stamps and artifact bundles offline (`qaegis verify-stamp`, `qaegis verify-file`).
+Run `qaegis doctor --deep --config /etc/qaegis/qaegis.yaml`. If `Audit Hash Chain Valid`, `Dream Queue Integrity`, `Policy Snapshots Integrity`, or any deep pre-flight check (key permissions, key expiry, ephemeral PQC sign/`.qenc` stream round-trip) reports `False`, isolate the node from the network, preserve `/var/lib/qaegis/data/qaegis.db*` (`-wal` and `-shm` included) for forensics, and verify exported Reality Stamps and artifact bundles offline (`qaegis verify-stamp`, `qaegis verify-file`).
 
-### Compromised Device Private Key
-1. Revoke the compromised `key_id` / `primary_sig_fingerprint` at upstream verifiers and remove the node's Curve25519 Z85 key from fleet `zmq_allowed_peer_keys`.
-2. Re-provision a clean host image and execute `qaegis rotate-keys --seal-backend pkcs11 --remove-plaintext --config /etc/qaegis/qaegis.yaml` (or generate a fresh identity in a clean `keys_dir` if the prior identity was fully compromised).
-3. Distribute the new `device_identity.public.json` bundle to authorized fleet peers.
+### Online Backup & Verified Restore
+Create consistent SQLite WAL snapshots (optionally including `0o600` key material and a SHA-256 manifest) without interrupting readers:
+
+```bash
+qaegis backup -o /var/backups/qaegis-$(date +%F).tar.gz --include-keys -c /etc/qaegis/qaegis.yaml
+qaegis restore /var/backups/qaegis-2026-12-24.tar.gz -c /etc/qaegis/qaegis.yaml
+```
+
+### Compromised Device Private Key & Enforced Key Expiry
+1. Initialize or rotate production keys with explicit lifetimes (`--ttl-days 90`) so verifiers automatically reject expired keys across stamps, artifacts, DSSE/SLSA envelopes, and encrypted streams.
+2. Immediately publish a signed ML-DSA-65 Key Revocation List via `qaegis revoke-key <key_id> --reason compromised -o node.crl.json -c /etc/qaegis/qaegis.yaml` (or via **Tab 9: Fleet Mesh & CRL** in the Web Mission-Control Dashboard, which also provides one-click CRL download). Revoking the active key automatically rotates to `v+1`.
+3. Remove the compromised node's Curve25519 Z85 key from fleet `zmq_allowed_peer_keys` and distribute both the updated `device_identity.public.json` and signed `node.crl.json` to upstream verifiers.
+
+### Dashboard Probes & Enterprise Security
+- Use `GET /healthz` for lightweight liveness checks and `GET /readyz` (`200`/`503`) for readiness probes verifying SQLite WAL storage, active non-expired PQC identity, and runtime status.
+- The Dashboard enforces `Content-Security-Policy`, `Permissions-Policy`, conditional `Strict-Transport-Security` (when TLS is enabled), per-IP token-bucket rate limiting (`429 Too Many Requests`), Operator vs read-only Viewer RBAC (`--auth-token` / `--viewer-token`), and immediate SSE drain on `SIGTERM`.
